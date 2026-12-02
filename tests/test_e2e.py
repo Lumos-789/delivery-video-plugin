@@ -17,7 +17,9 @@ SCRIPTS = ROOT / "skills" / "delivery-video" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import dv_core  # noqa: E402
+import dv_draw  # noqa: E402
 import dv_episode  # noqa: E402
+import dv_plan  # noqa: E402
 import dv_tts  # noqa: E402
 import fake_tts  # noqa: E402
 import render  # noqa: E402
@@ -808,7 +810,7 @@ class OfflineRenderTests(unittest.TestCase):
         self.assertEqual(code, 0, output)
         self.assertEqual([path.name for path in build.rglob("*.tmp")], [])
         self.assertFalse((build / "screen_demo.rendering.mp4").exists())
-    def test_the_renderer_refuses_to_write_over_a_take_even_if_preflight_missed_it(self):
+    def test_no_output_the_render_writes_may_be_a_take_however_it_is_spelled(self):
         build = self.copy("screen_demo-guard")
         (build / "clips" / "01-open.mp4").write_bytes(b"x")
         episode = delivery_episode()
@@ -818,13 +820,14 @@ class OfflineRenderTests(unittest.TestCase):
                                      evidence=None)
 
         safe = {segment["id"]: source(build / "take.mp4") for segment in episode["segments"]}
-        render.guard_outputs(build, episode["segments"], safe, VOICE, "+5%")
+        dv_plan.guard_outputs(build, episode["segments"], safe, VOICE, "+5%")
         sitting_on_clip = dict(safe, **{"01-open": source(build / "clips" / "01-open.mp4")})
-        with self.assertRaisesRegex(render.RenderError, "refusing to render.*clips/01-open.mp4"):
-            render.guard_outputs(build, episode["segments"], sitting_on_clip, VOICE, "+5%")
+        with self.assertRaisesRegex(dv_plan.RenderError,
+                                    "refusing to render.*clips/01-open.mp4"):
+            dv_plan.guard_outputs(build, episode["segments"], sitting_on_clip, VOICE, "+5%")
         other_case = dict(safe, **{"02-readback": source(build / "CLIPS" / "02-readback.mp4")})
-        with self.assertRaisesRegex(render.RenderError, "refusing to render"):
-            render.guard_outputs(build, episode["segments"], other_case, VOICE, "+5%")
+        with self.assertRaisesRegex(dv_plan.RenderError, "refusing to render"):
+            dv_plan.guard_outputs(build, episode["segments"], other_case, VOICE, "+5%")
     def test_a_short_video_keeps_its_narrated_opening_and_closing_card(self):
         build = self.copy("screen_demo-short-with-cards")
         episode = card_episode()
@@ -839,5 +842,80 @@ class OfflineRenderTests(unittest.TestCase):
         timeline = self.timeline(build)
         card_time = sum(item["end"] - item["start"] for item in timeline if item["kind"] == "card")
         self.assertGreater(card_time / timeline[-1]["end"], 0.25)
+
+    def test_render_prints_the_plan_before_the_first_segment(self):
+        self.assertRegex(self.output, r"PLAN 2 segment\(s\), 5\.\d+s in total "
+                                     r"\(footage 5\.\d+s, cards 0\.00s\)")
+        self.assertLess(self.output.index("PLAN 2 segment(s)"),
+                        self.output.index("RENDERED 01-open"))
+
+    def test_render_refuses_a_video_of_cards_before_rendering_anything(self):
+        build = self.copy("screen_demo-slideshow")
+        episode = delivery_episode()
+        episode["segments"] = [{"id": "00-open", "kind": "card", "title": "只有卡片", "duration": 6}]
+        write_episode(build, episode)
+
+        code, output = run(str(SCRIPTS / "render.py"), "render", str(build))
+
+        self.assertEqual(code, 1, output)
+        self.assertIn("nothing rendered yet", output)
+        self.assertIn("C301", output)
+        self.assertNotIn("RENDERED", output)
+        self.assertFalse((build / "clips" / "00-open.mp4").exists())
+
+    def corner_pixels(self, build: Path) -> list:
+        from PIL import Image
+        frame = build / "corner-frame.png"
+        ffmpeg("-ss", "1", "-i", str(build / "screen_demo.mp4"), "-frames:v", "1", str(frame))
+        image = Image.open(frame).convert("RGB")
+        frame.unlink()
+        return [image.getpixel((62, 34)), image.getpixel((image.width - 62, 34))]
+
+    def nearer(self, pixel: tuple, color: tuple, other: tuple) -> bool:
+        """The sample lies near `color` and clearly closer to it than to `other`
+        (the renderer darkens the page slightly, so grey is not exact)."""
+        return (sum(abs(a - b) for a, b in zip(pixel, color)) < 60
+                < sum(abs(a - b) for a, b in zip(pixel, other)))
+
+    def test_the_chip_row_moves_to_the_top_right_corner_on_request(self):
+        grey, backing = (128, 128, 128), dv_draw.BACKING
+        corners = {}
+        for name, chips in (("screen_demo-chips-left", None),
+                            ("screen_demo-chips-right", "top-right")):
+            build = self.copy(name)
+            # testsrc2 keeps the gate's freeze scan happy; flat grey caps cover both
+            # top corners so a chip box there is tellable from the untouched page.
+            ffmpeg("-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=30:d=12", "-vf",
+                   "drawbox=x=0:y=0:w=400:h=80:color=0x808080:t=fill,"
+                   "drawbox=x=1520:y=0:w=400:h=80:color=0x808080:t=fill",
+                   "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+                   str(build / "take.mp4"))
+            episode = delivery_episode()
+            if chips:
+                episode["chips"] = chips
+            write_episode(build, episode)
+            code, output = run(str(SCRIPTS / "render.py"), "render", str(build))
+            self.assertEqual(code, 0, output)
+            corners[chips] = self.corner_pixels(build)
+
+        self.assertTrue(self.nearer(corners[None][0], backing, grey), corners[None])
+        self.assertTrue(self.nearer(corners[None][1], grey, backing), corners[None])
+        self.assertTrue(self.nearer(corners["top-right"][0], grey, backing), corners["top-right"])
+        self.assertTrue(self.nearer(corners["top-right"][1], backing, grey), corners["top-right"])
+
+    def test_the_attachment_gate_reports_next_to_the_video_unless_told_otherwise(self):
+        build, code, output = self.render_cards("screen_demo-gate-default")
+        self.assertEqual(code, 0, output)
+        video = build / "screen_demo.mp4"
+
+        code, output = run(str(SCRIPTS / "render.py"), "gate", "--video", str(video),
+                           "--timeline", str(build / "timeline.json"))
+
+        self.assertEqual(code, 0, output)
+        self.assertIn("GATE=PASS", output)
+        self.assertTrue((build / "quality_gate-attachment" / "report.json").is_file())
+        self.assertIn(str(build / "quality_gate-attachment" / "report.json"), output)
+        self.assertIn("episode", self.report(build))
+
 if __name__ == "__main__":
     unittest.main()

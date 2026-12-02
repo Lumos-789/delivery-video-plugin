@@ -8,7 +8,6 @@ deleted by hand.
 
 from __future__ import annotations
 
-import asyncio
 import dataclasses
 import json
 import math
@@ -98,13 +97,16 @@ async def synthesize(segment_id: str, text: str, voice: str,
 
 def write_cache(mp3: Path, clock: Path, audio: bytes, record: dict) -> None:
     """Both halves are replaced atomically; a crash between them leaves a plain cache miss."""
-    mp3.parent.mkdir(parents=True, exist_ok=True)
     audio_part = mp3.with_name(mp3.name + ".part")
     clock_part = clock.with_name(clock.name + ".part")
-    audio_part.write_bytes(audio)
-    clock_part.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(audio_part, mp3)
-    os.replace(clock_part, clock)
+    try:
+        mp3.parent.mkdir(parents=True, exist_ok=True)
+        audio_part.write_bytes(audio)
+        clock_part.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(audio_part, mp3)
+        os.replace(clock_part, clock)
+    except OSError as exc:
+        raise RenderError(f"cannot write the narration cache {mp3}: {exc}") from exc
 
 
 async def synth(segment: dict, voice: str, rate: str, build: Path) -> Narration:

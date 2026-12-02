@@ -110,6 +110,17 @@ class TopLevelRuleTests(unittest.TestCase):
         self.assertIn("layout must be one of ['banded', 'fullbleed'], got 'wide'", errors)
         self.assertIn("segments must be a non-empty array", errors)
 
+    def test_the_chip_row_defaults_to_top_left_and_may_move_to_the_top_right(self):
+        report = dv_episode.Validation()
+        dv_episode.validate_episode(Path("."), {"voice": "v", "segments": []}, report)
+        self.assertEqual(report.chips, "top-left")
+        report = dv_episode.Validation()
+        dv_episode.validate_episode(Path("."), {"voice": "v", "chips": "top-right", "segments": []},
+                                    report)
+        self.assertEqual(report.chips, "top-right")
+        self.assertIn("chips must be one of ['top-left', 'top-right'], got 'bottom'",
+                      errors_for(Path("."), {"voice": "v", "chips": "bottom", "segments": []}))
+
     def test_segment_ids_must_be_safe_file_stems(self):
         errors = errors_for(Path("."), {"voice": "v", "segments": [{"id": "a/b"},
                                                                    {"id": "it's"},
@@ -196,6 +207,21 @@ class FieldTypeTests(unittest.TestCase):
             with self.subTest(label=value):
                 errors = self.errors({"id": "c1", "kind": "card", "title": "标题", "label": value})
                 self.assertTrue(any("label must be" in error for error in errors), errors)
+
+    def test_a_label_too_long_for_the_chip_row_is_rejected(self):
+        fits = self.errors({"id": "s1", "label": "标" * 24, "text": "旁白"})
+        self.assertFalse(any("label is too long" in error for error in fits), fits)
+        too_long = self.errors({"id": "s1", "label": "标" * 25, "text": "旁白"})
+        self.assertIn("s1: label is too long for the chip row (25.0 units, max 24; a Latin "
+                      "character counts about half a unit)", too_long)
+
+    def test_the_label_limit_holds_for_latin_labels(self):
+        sentence = self.errors({"id": "s1", "label": "Save and read back the owner",
+                                "text": "narration"})
+        self.assertFalse(any("label is too long" in error for error in sentence), sentence)
+        run_of_wides = self.errors({"id": "s1", "label": "W" * 80, "text": "narration"})
+        self.assertIn("s1: label is too long for the chip row (44.0 units, max 24; a Latin "
+                      "character counts about half a unit)", run_of_wides)
 
     def test_source_rejects_non_strings_without_crashing(self):
         for value in ([], {}, 5, True):

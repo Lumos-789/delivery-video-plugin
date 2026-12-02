@@ -1,5 +1,48 @@
 # Changelog
 
+## 1.4.0
+
+Behavior changes to know before upgrading:
+
+- `preflight.py` synthesizes the narration. It used to report a PASS with the caveat
+  "speed range not checked" whenever a line was not cached; it now synthesizes every
+  missing line (edge-tts, cached by content, so the render reuses it) and checks every
+  segment's speed, and it runs the renderer's take-safety check. `PREFLIGHT=PASS`
+  therefore means `render.py` will not stop on any rule preflight checks; a recording
+  that delivers fewer frames than its header promises is still only found while the
+  render reads them. A preflight on a machine without network access now fails on the
+  narration instead of passing.
+- Cards over their allowance stop a render before the first frame. `render.py` used to
+  render the whole video and fail it in the gate (`C301`); the plan knows the card share
+  up front, so preflight reports it and render refuses to start.
+- The label is drawn on a dark backing box, next to the case chip. On the default
+  `fullbleed` layout it used to be bare text over the page, close to invisible on a
+  light header.
+- A label wider than about 24 character widths (a Latin letter counts about half) is
+  rejected before rendering; it used to be drawn regardless of length, off the frame
+  when it was long.
+- `render.py gate` writes its report to `quality_gate-attachment/` next to the video
+  when `--work` is not given.
+- A narration cache or gate report directory that cannot be written is a `FAIL:` line
+  instead of a traceback.
+
+### Added
+
+- Episode-level `chips`: `top-left` (default) or `top-right`. The segment label is burned
+  into the top-left corner, which is where most products keep their own header; the
+  mirrored row keeps both readable.
+- The preflight prints a timing plan: narration length, footage length and speed per
+  segment, then the video's total length split into footage and cards.
+- A speed outside 0.3x–3x names the footage and narration lengths that keep the segment
+  near real time (0.7x–1.5x), instead of only the numbers that failed.
+
+### Docs
+
+- `SKILL.md` states each rule once and moves the gate-code table next to the quality
+  report it explains, with a row for every code the gate can raise; a video rendered by
+  `render.py` is already gated and is not gated again before posting.
+- Prerequisites explain the venv to use when the system Python refuses `pip install`.
+
 ## 1.3.1
 
 - `C301` no longer blocks a normal narrated opening and closing card in a short video.

@@ -15,13 +15,19 @@ from dv_core import (
     CARD_MAX,
     CARD_MIN,
     CARD_TITLE_MAX,
+    CHIP_POSITIONS,
+    DEFAULT_CHIPS,
     DEFAULT_LAYOUT,
     DEMO_STAGE_KIND,
     EVIDENCE_KINDS,
     FPS,
     H,
+    LEAD,
+    TAIL,
     is_renderer_output,
+    LABEL_MAX,
     LATIN_WEIGHT,
+    LATIN_WIDTH,
     LAYOUTS,
     NARRATION_SOFT_MAX,
     OUTPUT_DIRS,
@@ -31,6 +37,7 @@ from dv_core import (
     SPEECH_UNITS_PER_SECOND,
     SPEED_MAX,
     SPEED_MIN,
+    SPEED_NOTICE,
     W,
     RenderError,
     check_edge_tts_version,
@@ -42,7 +49,6 @@ from dv_core import (
     probe_video,
     sha256,
 )
-from dv_tts import cache_files, read_clock, segment_seconds
 
 # TTS reading of these chars depends on context. `safe` words have one reading and stay quiet;
 # `watch` words are the only places a char is flagged when its everyday reading is the default.
@@ -135,6 +141,7 @@ class Validation:
     episode: dict = dataclasses.field(default_factory=dict)
     sources: dict[str, Source] = dataclasses.field(default_factory=dict)
     layout: str = DEFAULT_LAYOUT
+    chips: str = DEFAULT_CHIPS
 
     @property
     def ok(self) -> bool:
@@ -300,37 +307,29 @@ def check_evidence_size(prefix: str, evidence: dict | None, width: int, height: 
 
 
 def speed_error(segment: dict, seconds: float) -> str | None:
-    """Playback rate implied by a narration length and a footage range."""
+    """Playback rate implied by a narration length and a footage range, with the
+    lengths that would keep the segment near real time."""
     start, end = float(segment["start"]), float(segment["end"])
-    speed = (end - start) / seconds
+    footage = end - start
+    speed = footage / seconds
     if SPEED_MIN <= speed <= SPEED_MAX:
         return None
+    low, high = SPEED_NOTICE
+    # A segment never plays shorter than its lead-in and tail.
+    shortest = max(LEAD + TAIL, footage / high)
+    longest = max(LEAD + TAIL, footage / low)
+    narration = f"{shortest:.1f}-{longest:.1f}s" if shortest < longest else f"{longest:.1f}s"
     return (f"{segment['id']}: recording speed {speed:.2f}x outside "
-            f"{SPEED_MIN:g}x..{SPEED_MAX:g}x "
-            f"(interval {end - start:.2f}s, narration {seconds:.2f}s)")
+            f"{SPEED_MIN:g}x..{SPEED_MAX:g}x (footage {footage:.2f}s, narration {seconds:.2f}s); "
+            f"near real time ({low:g}x-{high:g}x) it needs about "
+            f"{low * seconds:.1f}-{high * seconds:.1f}s of footage or {narration} of narration "
+            "-- split the segment or cut information, never force it")
 
 
-def check_tts(build: Path, segment: dict, voice: str, rate: str, report: Validation,
-              timed: bool = True) -> bool:
-    """Return True when nothing usable is cached, so the speed is still unknown."""
-    mp3, clock = cache_files(build, segment["id"], segment["text"], voice, rate)
-    if not mp3.exists() and not clock.exists():
-        return True
-    if not (mp3.is_file() and clock.is_file()):
-        report.notes.append(
-            f"{segment['id']}: incomplete narration cache; it is re-synthesized at render"
-        )
-        return True
-    try:
-        read_clock(clock, segment["text"])
-        seconds = segment_seconds(duration(mp3))
-    except RenderError as exc:
-        report.errors.append(str(exc))
-        return False
-    error = speed_error(segment, seconds) if timed else None
-    if error:
-        report.errors.append(error)
-    return False
+def chip_units(text: str) -> float:
+    """Width of a chip's text in CJK-character units; a Latin character is about half."""
+    return sum(LATIN_WIDTH if char.isascii() else 1.0
+               for char in text if not char.isspace())
 
 
 def legacy_cache_names(build: Path) -> list[str]:
@@ -472,16 +471,19 @@ def validate_episode(build: Path, episode: dict, report: Validation) -> Validati
     build = build.expanduser().resolve()
     voice_value = episode.get("voice")
     rate_value = episode.get("rate", "+5%")
-    voice_ok = isinstance(voice_value, str) and bool(voice_value.strip())
-    rate_ok = isinstance(rate_value, str) and bool(RATE.fullmatch(rate_value))
-    if not voice_ok:
+    if not (isinstance(voice_value, str) and voice_value.strip()):
         report.errors.append("voice must be a non-empty string")
-    if not rate_ok:
+    if not (isinstance(rate_value, str) and RATE.fullmatch(rate_value)):
         report.errors.append(f"rate must look like +5% or -10%, got {rate_value!r}")
     report.layout = episode.get("layout", DEFAULT_LAYOUT)
     if report.layout not in LAYOUTS:
         report.errors.append(
             f"layout must be one of {sorted(LAYOUTS)}, got {report.layout!r}"
+        )
+    report.chips = episode.get("chips", DEFAULT_CHIPS)
+    if report.chips not in CHIP_POSITIONS:
+        report.errors.append(
+            f"chips must be one of {sorted(CHIP_POSITIONS)}, got {report.chips!r}"
         )
     evidence = episode.get("evidence")
     if evidence is not None and (not isinstance(evidence, dict) or not valid_evidence(evidence)):
@@ -497,7 +499,6 @@ def validate_episode(build: Path, episode: dict, report: Validation) -> Validati
 
     seen_ids: set[str] = set()
     texts: list[str] = []
-    uncached: list[str] = []
     for index, segment in enumerate(segments):
         if not isinstance(segment, dict):
             report.errors.append(f"segments[{index}]: must be an object")
@@ -523,6 +524,12 @@ def validate_episode(build: Path, episode: dict, report: Validation) -> Validati
         label = segment.get("label")
         if (kind == "shot" or label is not None) and not (isinstance(label, str) and label.strip()):
             report.errors.append(f"{segment_id}: label must be a non-empty string")
+        elif isinstance(label, str) and chip_units(label) > LABEL_MAX:
+            report.errors.append(
+                f"{segment_id}: label is too long for the chip row "
+                f"({chip_units(label):.1f} units, max {LABEL_MAX:g}; a Latin character "
+                "counts about half a unit)"
+            )
         case = segment.get("case")
         if case is not None and not (isinstance(case, str) and case.strip()):
             report.errors.append(f"{segment_id}: case must be a non-empty string")
@@ -535,8 +542,6 @@ def validate_episode(build: Path, episode: dict, report: Validation) -> Validati
         if kind == "card":
             narrated = isinstance(text, str) and text_error is None
             report.errors.extend(card_errors(segment, narrated=narrated))
-            if narrated and voice_ok and rate_ok:
-                check_tts(build, segment, voice_value, rate_value, report, timed=False)
             continue
 
         shot = segment.get("shot")
@@ -613,20 +618,12 @@ def validate_episode(build: Path, episode: dict, report: Validation) -> Validati
             f"{segment_id}: {shot} {start:.2f}-{end:.2f}s "
             f"source={width}x{height} duration={source_duration:.2f}s"
         )
-        if voice_ok and rate_ok and text_error is None and isinstance(text, str):
-            if check_tts(build, segment, voice_value, rate_value, report):
-                uncached.append(segment_id)
 
     report.errors.extend(feedback_errors(episode, segments))
     if texts:
         check_redline(texts, report)
         check_polyphones(texts, report)
         check_length(texts, report)
-    if uncached:
-        report.warnings.append(
-            f"{len(uncached)} segment(s) have no cached TTS; speed range not checked: "
-            + ", ".join(uncached)
-        )
     legacy = legacy_cache_names(build)
     if legacy:
         report.warnings.append(
@@ -636,7 +633,8 @@ def validate_episode(build: Path, episode: dict, report: Validation) -> Validati
 
 
 def validate(build: Path) -> Validation:
-    """Every material rule for a build directory, collected instead of raised."""
+    """Every structural rule for a build directory, collected instead of raised.
+    Narration timing needs the narration itself, so dv_plan checks it next."""
     build = build.expanduser().resolve()
     report = Validation()
     for executable in ("ffmpeg", "ffprobe"):

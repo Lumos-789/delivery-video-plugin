@@ -13,14 +13,13 @@ Turn a feature that actually runs into a reviewable delivery video. The video pr
 
 The skill ships its own pipeline in `scripts/` next to this file (locate them relative to this SKILL.md):
 
+- `preflight.py` — check the build directory and print the timing plan; nothing is rendered
 - `render.py` — render episode.json into `screen_demo.mp4` + run the built-in quality gate (`render` / `gate` subcommands)
-- `preflight.py` — fail-loud pre-render check of the build directory
 - `verify_delivery.py` — verify the finished artifact and its evidence chain
 
 Requires on the host: `python3` (3.9+), `ffmpeg`/`ffprobe` on PATH, and `pip install "edge-tts>=7.3.1" Pillow` (narration synthesis + frame drawing). edge-tts 7.2.8 and older can return HTTP 403 from the upstream service. If any prerequisite is missing, stop and report it — do not silently fall back to a weaker path.
 
-Use the same Python interpreter for preflight, render and verification. Preflight checks the runtime dependencies before touching the recording.
-On Windows, use `py -3` instead of `python3` when that is the installed launcher. The renderer also needs a CJK font; minimal Linux hosts may need `fonts-noto-cjk`.
+Preflight checks these runtime dependencies before touching the recording. Use the same Python interpreter for preflight, render and verification: preflight synthesizes the narration into the build's cache and render reuses it. When `pip` refuses to install into the system Python (PEP 668), create a venv outside the plugin directory and use its interpreter for all three. On Windows, use `py -3` instead of `python3` when that is the installed launcher. The renderer also needs a CJK font; minimal Linux hosts may need `fonts-noto-cjk`.
 
 ## Completion criteria
 
@@ -32,7 +31,7 @@ A delivery is done only when all of these hold:
 - The last segment ends on a **result state** — a title, data or success message visible and read back, never on a waiting spinner or a black frame.
 - `quality_gate/report.json` has `status: "pass"` and empty `hard_failures`; never loosen thresholds to pass.
 - `visual-critic.json` is complete: every segment and the ending were looked at in the `review/` packet, the five dimensions are scored, a reviewer is named. `verify_delivery.py` fails without it. For external deliveries the reviewer is a second model or window that has not seen the maker's conclusions.
-- Anything posted to a ticket, chat or customer channel was gated first (`render.py gate`), and **the uploaded file is the gated file** (matching SHA256).
+- Anything posted to a ticket, chat or customer channel was gated first, and **the uploaded file is the gated file** (matching SHA256).
 - `delivery.md`, written on top of the generated `delivery.generated.md`, notes version, evidence, absolute artifact path, SHA256, the actual commands, and the "not yet uploaded/published" status.
 
 The evidence chain is mechanical: the gate report binds the artifact SHA256, `episode.json`, `timeline.json`, the generated note and every take's SHA256. `verify_delivery.py` fails when any of them changes after rendering — re-render, never edit around it.
@@ -55,7 +54,7 @@ Confirm from the request and the target project:
 
 When missing information would materially change the shots or wording, ask once; otherwise use conservative defaults: internal delivery, 60–120s, narration in the user's language, real test environment, landscape 1920x1080.
 
-When the feature already has acceptance cases (a test-case list, a ticket checklist, a set of regression scenarios), it is recommended to write them down before recording — one row per case: case id, what it proves, entry, precondition/test data, and the expected observable result. Keep the list in the target project, beside the build directory (`cases.md`) or in `delivery.md`. Project-specific notes stay with that project; the plugin package itself stays self-contained. This is guidance, not a gate: a single happy-path demo can skip it, but once the video covers two or more distinct flows the list is what keeps takes, narration and the final claims aligned. Do not invent cases to fill the list; use the project's real acceptance items or the user's own list.
+When the feature already has acceptance cases (a test-case list, a ticket checklist, a set of regression scenarios), it is recommended to write them down before recording — one row per case: case id, what it proves, entry, precondition/test data, and the expected observable result. Keep the list in the target project, beside the build directory (`cases.md`, template `examples/cases.example.md`) or in `delivery.md`. Project-specific notes stay with that project; the plugin package itself stays self-contained. This is guidance, not a gate: a single happy-path demo can skip it, but once the video covers two or more distinct flows the list is what keeps takes, narration and the final claims aligned. Do not invent cases to fill the list; use the project's real acceptance items or the user's own list.
 
 ### 2. Verify first, record second
 
@@ -85,19 +84,18 @@ Give the video a short background opening: a narrated opening card, or one sente
 Use the recording tool you have — see [references/recording.md](references/recording.md) for per-platform options (macOS screen recording, OBS, scripted browser screencast). Rules that hold regardless of tool:
 
 - One segment = one continuous real operation; the success feedback and read-back should land inside the same take when possible.
-- Never overwrite old takes; new version = new filenames.
-- Never substitute footage from a different run, and never cut pieces of different runs into one "success".
+- Never overwrite old takes; new version = new filenames. Never substitute footage from a different run, and never cut pieces of different runs into one "success".
 - Browser footage recorded by a scripted screencast tool should carry a `<take>.evidence.json` beside it (sha256, size, duration, frames); mark those segments `source: "browser"` — a browser segment without evidence fails preflight and render alike.
 - Dedicated test accounts and data; crop unrelated customer info, contacts, debug panels.
 - Record at 1920x1080 or larger: preflight calls out any take that would be upscaled to the canvas.
 - Keep takes out of the renderer's own files: never named `screen_demo.mp4`, never inside `tts/`, `review/`, `clips/` or `quality_gate/`. Preflight rejects such a take — the renderer would overwrite it.
 - If a take shows a long frozen frame, a blank screen, or captured notifications/privacy content — delete it and re-record. Fix the material, not the threshold.
 
-Recommended for multi-case deliveries: run and record one case at a time. A case should start from a known state and own its takes (for example `F-01-entry.mp4`, `F-02-result.mp4`), so the footage, the case id and the narration all point at the same run. Reset or prepare test data between cases instead of inheriting the previous case's result state, unless the cases genuinely share one continuous flow. Re-record a bad take in full; never splice half of one run with another to make a case look complete. Keep takes and the case list inside the target project's own media/build location, not inside the skill or plugin directory.
+For multi-case deliveries, run and record one case at a time: a case starts from a known state and owns its takes (for example `F-01-entry.mp4`, `F-02-result.mp4`), so footage, case id and narration point at the same run. Reset or prepare test data between cases instead of inheriting the previous case's result state, unless the cases genuinely share one continuous flow. Re-record a bad take in full; never splice half of one run with another to make a case look complete. Keep takes and the case list inside the target project's own media/build location, not inside the skill or plugin directory.
 
 Track the outcome per case while recording: PASS, FAIL or OBS, plus the take or evidence path and the time range used in the video. A failing case is reported as failing or left out on purpose — never silently dropped so the final video looks complete. If the user is watching a case-by-case walkthrough, run one case, state its result, and wait for them to continue before starting the next.
 
-### 5. Assemble episode.json
+### 5. Assemble episode.json and preflight it
 
 Build directory: `build/screen_demo-<slug>/`. Full field reference: [references/episode-and-review.md](references/episode-and-review.md). Minimal shape:
 
@@ -120,9 +118,11 @@ Build directory: `build/screen_demo-<slug>/`. Full field reference: [references/
 
 `shot` is relative to the build directory; `start`/`end` select the range inside that same take. Frame geometry is opt-in: without `crop` the whole recording is shown. `layout` defaults to `fullbleed`, which maps a 1920x1080 recording 1:1 onto the canvas; `banded` fits it into a smaller content box above a dark subtitle band. Only declare `crop` (`[x, y, w, h]` source pixels, bounds-checked) when the frame must genuinely exclude something — a silent default that trims edges on its own was the bug class this replaced, so never re-introduce one.
 
-Each shot is timed to its narration. Speed is hard-checked, not clamped: outside 0.3x–3x both preflight and render fail instead of adjusting the speed, so if narration does not fit, split the segment or cut information — never force it. Playback noticeably away from real time (outside 0.7x–1.5x) is called out when rendering and disclosed in the generated note.
+The chip row (case, label) sits top-left by default, each chip on its own backing box — the label's is dark — so both stay readable over a light page. Set `"chips": "top-right"` when the product's own header sits top-left — the label must not cover what the viewer needs to see.
 
-A `kind: "card"` segment is made by the renderer and carries no `shot`, `start`, `end` or `source`. It shows `title` in large type; with `text` it is narrated and lasts as long as the narration, without `text` it lasts `duration` (1–8s, default 2.5s). Cards open the video, close it on the result, or separate sections. They frame the result and never stand in for the feature. The gate fails (`C301`) when cards exceed a quarter of the video — or 8 seconds in a short video — and whenever the cards run longer than the real footage. The last segment still has to end on a result.
+Each shot is timed to its narration: speed = footage seconds ÷ narration seconds. Speed is hard-checked, never clamped: outside 0.3x–3x both preflight and render fail instead of adjusting the speed, and name the lengths that keep the segment near real time — split the segment or cut information, never force it. Playback noticeably away from real time (outside 0.7x–1.5x) is called out and disclosed in the generated note.
+
+A `kind: "card"` segment is made by the renderer and carries no `shot`, `start`, `end` or `source`. It shows `title` in large type; with `text` it is narrated and lasts as long as the narration, without `text` it lasts `duration` (1–8s, default 2.5s). Cards open the video, close it on the result, or separate sections; they frame the result and never stand in for the feature. The gate fails (`C301`) when cards exceed a quarter of the video — or 8 seconds in a short video — and whenever the cards run longer than the real footage; preflight predicts this from the plan. The last segment still has to end on a result.
 
 When several acceptance cases share one video, give every segment the `case` id of the run it came from and keep the case order the same as the execution order. The field stays optional; it becomes the on-screen chip and makes it easy to confirm that each case has its own result segment.
 
@@ -134,7 +134,7 @@ Run the preflight before rendering:
 python3 <skill>/scripts/preflight.py build/screen_demo-<slug>
 ```
 
-It checks JSON structure, recordings, intervals, crops, evidence files, narration lints and the narration already cached, and reports every problem at once. FIX the material on FAIL; do not bring problems to the renderer. `render.py` runs the same validation and refuses to render on any error, so skipping preflight only moves the same failure later.
+It reports every structural problem at once, then checks that nothing the render writes is a take, synthesizes the narration (edge-tts, cached by content) and prints the timing plan: narration length, footage length and speed per segment, the video's total length and its card share. `PREFLIGHT=PASS` means `render.py` will not stop on any rule preflight checks; a truncated recording is only discovered while its frames are read. FIX the material on FAIL; do not bring problems to the renderer. `render.py` runs the same validation and refuses to render on any error, so skipping preflight only moves the same failure later.
 
 ### 6. Render
 
@@ -142,7 +142,7 @@ It checks JSON structure, recordings, intervals, crops, evidence files, narratio
 python3 <skill>/scripts/render.py render build/screen_demo-<slug>
 ```
 
-This synthesizes every narration first (edge-tts, cached by content) and checks every segment's speed before rendering a frame, then times each segment to its narration, draws the label chip and karaoke subtitles, concatenates, loudness-normalizes to -14 LUFS and runs the built-in gate. Output: `screen_demo.mp4`, `timeline.json`, `cover.png`, `delivery.generated.md` (or the feedback files), the `review/` packet and `quality_gate/report.json`. Nonzero exit or `gate=fail` = fix and re-render.
+It repeats the preflight checks, prints the plan and renders every segment: the label chip and karaoke subtitles, concatenation, loudness normalization to -14 LUFS, then the built-in gate. Output: `screen_demo.mp4`, `timeline.json`, `cover.png`, `delivery.generated.md` (or the feedback files), the `review/` packet and `quality_gate/report.json`. Nonzero exit or `gate=fail` = fix and re-render; every `HARD FAIL <code>` line maps to a fix in the gate-code table of [references/episode-and-review.md](references/episode-and-review.md).
 
 Editing a narration line needs no cache cleanup: narration is cached by content (text, voice, rate), so a changed line is simply synthesized again.
 
@@ -158,37 +158,25 @@ python3 <skill>/scripts/verify_delivery.py build/screen_demo-<slug>
 
 It checks decode integrity, spec (h264/1080p30; aac is checked but warn-only), the gate report bindings (artifact, script, timeline, takes, generated note), per-shot evidence and the visual review. For an external delivery the reviewer is a second model or window working from the packet without your conclusions; only then claim independent review.
 
-### 8. Attachment gate before posting
-
-Any mp4 going into a ticket, group chat or review link passes the gate first — it needs no episode.json:
-
-```bash
-python3 <skill>/scripts/render.py gate --video <absolute mp4 path> --work <same dir>/quality_gate-attachment --timeline <build>/timeline.json
-```
-
-`--timeline` matters only for a video with cards: it tells the gate where they sit, so their stillness is not counted as a freeze.
-
-| Gate code | What viewers feel | Correct fix |
-| --- | --- | --- |
-| `E101` no audio | silent movie, no idea what's on | render via `render.py` with narration |
-| `M101`/`M102` wrong res/fps | blurry text, jitter | re-record/re-render; never scale up to fit |
-| `M111` low bitrate notice | possible text softness on dense pages | inspect at 1:1 first; sparse static UIs can compress legitimately. Re-record or re-encode only if text actually smears |
-| `T301` long freeze | "is the player stuck?" | cut waiting ranges or add narration/interaction |
-| `T304` frozen-heavy | sluggish, "laggy" overall | speed up ranges, drop idle segments, give results their own segment |
-| `C301` too many cards | a slideshow, not a demo | shorten the cards or record more of the feature |
-| `L101`/`L102` loudness | too quiet or deafening, or not measurable at all | re-render with narration; `L102` means the measurement itself failed and carries the ffmpeg error |
-
-`E102` (non-AAC audio) only ever warns: the gate still passes and `verify_delivery.py` prints a WARN. `T301`, `B101` and `E301` are warnings below their hard thresholds and hard failures above.
-
-One artifact has exactly one gated file: record the SHA256 before upload, read it back after posting. Never re-encode a gated file by hand — that breaks the evidence chain.
-
-### 9. Write the delivery note
+### 8. Write the delivery note
 
 The renderer writes `delivery.generated.md`: artifact facts and SHA256, the version evidence block, one row per segment with its in-video range, source range and playback speed, gate warnings and retime notes. Do not edit it — it is bound into the gate report.
 
-In the target project (not inside this skill) write `delivery.md` on top of it: environment & versions, real evidence (tickets, request IDs, read-backs), artifact absolute path + duration + resolution + SHA256, the recipe (episode.json, takes, quality report, critic file), the actual commands, what the video proves and what it does not, and status "awaiting user review — not uploaded/published".
+In the target project (not inside this skill) write `delivery.md` on top of it, holding what only the maker knows: environment & versions, real evidence (tickets, request IDs, read-backs), the artifact's absolute path, the actual commands, what the video proves and what it does not, and status "awaiting user review — not uploaded/published". Template: [references/episode-and-review.md](references/episode-and-review.md).
 
 Reply with the conclusion first, then the artifact path, duration, gate result, SHA256 and the unproven items. Never just "the video is done".
+
+### 9. Gate a video this pipeline did not render
+
+The artifact from step 6 is already gated by its own render; posting it is covered by the same rule — the uploaded file must match the gated SHA256. Any other mp4 going into a ticket, group chat or review link passes the attachment gate first; it needs no episode.json:
+
+```bash
+python3 <skill>/scripts/render.py gate --video <absolute mp4 path> --timeline <build>/timeline.json
+```
+
+The report lands in `quality_gate-attachment/` next to the video unless `--work` names another directory. `--timeline` matters only for a video with cards: it tells the gate where they sit, so their stillness is not counted as a freeze.
+
+One artifact has exactly one gated file: record the SHA256 before upload, read it back after posting. Never re-encode a gated file by hand — that breaks the evidence chain.
 
 ## Feedback mode (defect evidence)
 

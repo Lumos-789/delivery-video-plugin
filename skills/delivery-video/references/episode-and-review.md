@@ -10,15 +10,16 @@
 | `rate` | no | speech rate, default `+5%`, format `+N%` or `-N%` |
 | `title` | no | heading of the generated delivery note; never drawn on screen |
 | `layout` | no | episode-level. `fullbleed` (default) scales the recording onto the 1920x1080 canvas — a 1080p take maps 1:1 — with the chip and subtitles overlaid on a backing box. `banded` fits it into a smaller content box above a dark subtitle band |
+| `chips` | no | episode-level. Where the chip row (severity, case or phase, label) sits: `top-left` (default) or `top-right`, for recordings whose own header sits top-left. Each chip sits on its own backing box — the label's is dark — so the row stays readable over a light page |
 | `evidence` | no | version facts carried into `delivery.generated.md` and bound with the episode: an object whose values are strings, numbers or lists of them, e.g. `{"git_sha": "…", "environment": "staging", "tickets": ["T-1001"]}` |
 | `intent` | no | `delivery` (default) or `feedback`; feedback requires the `issue` block |
 | `issue` | for feedback | defect report metadata, see below |
 | `segments` | yes | non-empty array with unique `id`s (two ids that differ only by case are duplicates); every segment is a shot (default) or a card |
 | `segments[].id` | yes | ASCII id used as a file stem: letters, digits, `_`, `-`, starting with a letter or digit |
 | `segments[].kind` | no | `shot` (default) or `card` |
-| `segments[].case` | no | acceptance-case chip shown top-left, e.g. `D-02`; recommended when the video covers 2+ cases |
+| `segments[].case` | no | acceptance-case chip in the chip row, e.g. `D-02`; recommended when the video covers 2+ cases |
 | `segments[].phase` | for feedback | `context`, `repro`, `actual`, `expected` or `impact`; becomes the second chip |
-| `segments[].label` | shots | short top-left label; optional on cards |
+| `segments[].label` | shots | short label chip, at most about 24 character widths (a Latin letter counts about half); optional on cards |
 | `segments[].shot` | shots | recording file relative to the build directory. It must stay inside it and out of the renderer's own files (`screen_demo.mp4`, `tts/`, `review/`, `clips/`, `quality_gate/`); this is judged by where the file really lives, so `CLIPS/x.mp4` and a symlink into `clips/` count as `clips/` |
 | `segments[].start` | shots | range start in the source, seconds |
 | `segments[].end` | shots | range end; must exceed `start` and not run past the take |
@@ -32,7 +33,7 @@
 
 A card is drawn by the renderer: dark canvas, an accent bar, the `title` in large type and the usual chips. With `text` the card is narrated like any shot and lasts as long as its narration; when the text differs from the title it also runs as a subtitle. Without `text` the card is silent for `duration`. A card must not carry `shot`, `start`, `end`, `source` or `crop`.
 
-The gate treats a card's interval as allowed to be still and silent: those intervals are cut out of the black, freeze and silence scans, they are listed in the report under `exempt`, and `T304` is measured against the remaining footage. Cards may not carry the demo: `C301` fails a video whose cards exceed 25% of its length, or 8 seconds in a shorter video, and any video whose cards run longer than its real footage. A narrated opening and a closing card of up to 8 seconds together are fine in a short video. A closing card is a result state when its title states the result.
+The gate treats a card's interval as allowed to be still and silent: those intervals are cut out of the black, freeze and silence scans, they are listed in the report under `exempt`, and `T304` is measured against the remaining footage. Cards may not carry the demo: `C301` fails a video whose cards exceed 25% of its length, or 8 seconds in a shorter video, and any video whose cards run longer than its real footage. A narrated opening and a closing card of up to 8 seconds together are fine in a short video. A closing card is a result state when its title states the result. The plan knows the card share before anything is rendered, so `preflight.py` fails there first and `render.py` refuses to start on the same rule.
 
 ### Feedback issues
 
@@ -85,7 +86,7 @@ Only for a video covering two or more cases: write one row per case — case id,
 - The last segment must be a result, not a waiting state.
 - A stretch of static frames longer than ~2s inside a take means cut it: idle time makes the whole video feel stuck (`T301` fires on a ≥2s frozen span, `T304` when frozen frames reach 20% of the footage).
 - You may cut waiting gaps, but never merge pieces of different runs into one success.
-- Playback speed lands between 0.3x and 3x by construction; below 0.3x the action is too slow or the narration too short, above 3x the narration overruns the range — split or trim instead of forcing. Outside 0.7x–1.5x the render calls the segment out and the generated note discloses it.
+- Playback speed lands between 0.3x and 3x by construction: below it there is too little footage for the narration, above it too much. Split or trim instead of forcing — the failure names the footage and narration lengths that would fit, and the plan reports it before anything is rendered. Outside 0.7x–1.5x the plan and the render call the segment out and the generated note discloses it.
 - Aim for 15–35 characters per narration segment; important results get their own segment.
 - In a multi-case video, keep one result segment per case and follow the execution order, so the viewer can tell where one case ends and the next begins.
 
@@ -101,7 +102,20 @@ Segments with `source: "demo-stage"` come from a headless scripted-stage tool. T
 
 Narration is cached by content at `tts/<segment-id>.<key>.mp3` + `tts/<segment-id>.<key>.json`, where `key` is derived from the text, the voice and the rate. A cached pair is reused only for exactly that combination; change any of the three and the line is synthesized again — nothing has to be deleted. Both halves are written atomically, so an incomplete pair is a plain cache miss. Files named `tts/<id>.mp3` or `tts/<id>.json` without a key come from older versions: they are ignored, and preflight lists them once so they can be deleted.
 
-All narration is synthesized, and every segment's speed checked, before the first frame is rendered: a segment that cannot be timed fails there, together with every other bad segment, and costs no render time.
+`preflight.py` synthesizes any missing narration and checks every segment's speed, so a passing preflight is followed by a render that clears every rule preflight checks: nothing is rendered before every narration exists and every duration rule holds. What preflight cannot see is a recording that delivers fewer frames than its header promises; the render reports that while it reads the frames.
+
+### The plan
+
+`preflight.py` ends with one `PLAN` line per segment and a summary:
+
+```text
+OK 01-entry: take-01.mp4 0.50-11.50s source=1920x1080 duration=12.00s
+PLAN 01-entry: narration 10.80s, footage 11.00s, speed 1.02x
+PLAN 99-close: card, 2.00s
+PLAN 2 segment(s), 12.80s in total (footage 10.80s, cards 2.00s)
+```
+
+Narration seconds are the segment's on-screen length: the spoken audio plus a 0.15s lead-in and a 0.45s tail, aligned to whole frames. A narrated card shows `narration <seconds>`, a silent one its `duration`. Use the plan to fit footage to narration before rendering: a shot plays at real time when its footage range is about as long as its narration.
 
 ## What a render writes
 
@@ -158,11 +172,30 @@ The record that the frames were looked at. Start from `review/critic.draft.json`
 - `status` is `pass` and `hard_failures` is empty.
 - `score.total` plus the per-check details; don't judge by the total alone.
 - `warnings` — actionable anomalies such as `E301` (long silence); keep them visible.
-- `notices` — advisory measurements (e.g. bitrate density). They do not reduce the score; the gate-code table in [SKILL.md](../SKILL.md) says what to do with each code.
+- `notices` — advisory measurements (e.g. bitrate density). They do not reduce the score; the gate-code table below says what to do with each code.
 - `exempt` — the card intervals left out of the black, freeze and silence scans.
 - The bindings: `video_sha256`, `episode`, `timeline` and `delivery` (or `feedback`). `verify_delivery.py` recomputes every one of them and fails when `episode.json`, `timeline.json`, a take, a take's evidence file or the generated note changed after rendering; it also re-applies the preflight evidence rules to every evidence-backed take. A report without the `episode` and `timeline` bindings — from an older version or from the attachment gate — fails too, as does a delivery report without its `delivery` binding.
 
-For an attachment gate on an arbitrary mp4, run `render.py gate --video <mp4> --work <dir>` — it writes its own report; add `--timeline <build>/timeline.json` when that video contains cards.
+For an attachment gate on an arbitrary mp4, run `render.py gate --video <mp4>` — it writes its report to `quality_gate-attachment/` next to the video unless `--work` names another directory; add `--timeline <build>/timeline.json` when that video contains cards. A video rendered by `render.py render` is already gated by that render and is never gated again.
+
+### Gate codes
+
+`HARD FAIL <code>` lines from a render and the codes in `hard_failures` / `warnings`:
+
+| Gate code | What viewers feel | Correct fix |
+| --- | --- | --- |
+| `M100`/`M103` no or non-h264 video | the file does not play everywhere | not a `render.py` artifact — render it properly; never re-encode a gated file |
+| `E101` no audio | silent movie, no idea what's on | render via `render.py` with narration |
+| `M101`/`M102` wrong res/fps | blurry text, jitter | re-record/re-render; never scale up to fit |
+| `M111` low bitrate notice | possible text softness on dense pages | inspect at 1:1 first; sparse static UIs can compress legitimately. Re-record or re-encode only if text actually smears |
+| `B101` black frames | "is it broken?" | the window was off-screen or occluded while recording; re-record |
+| `T301` long freeze | "is the player stuck?" | cut waiting ranges or add narration/interaction |
+| `T304` frozen-heavy | sluggish, "laggy" overall | speed up ranges, drop idle segments, give results their own segment |
+| `E301` long silence | the narration dropped out | keep narration on the result, cut idle ranges |
+| `C301` too many cards | a slideshow, not a demo | shorten the cards or record more of the feature |
+| `L101`/`L102` loudness | too quiet or deafening, or not measurable at all | re-render with narration; `L102` means the measurement itself failed and carries the ffmpeg error |
+
+`E102` (non-AAC audio) only ever warns: the gate still passes and `verify_delivery.py` prints a WARN. `T301`, `B101` and `E301` are warnings below their hard thresholds and hard failures above.
 
 ## delivery.md
 
@@ -196,7 +229,6 @@ The generated `delivery.generated.md` already holds the artifact facts, the vers
 - Recipe: <episode.json absolute path>
 - Takes: <directory>
 - Gate: <report.json absolute path>, PASS, <score>
-- Attachment gate: <report for the posted file>, PASS, profile delivery-v1, uploaded SHA256 <...>
 - Visual review: <visual-critic.json path>
 
 ## Commands actually run
@@ -221,18 +253,20 @@ Awaiting user review — not uploaded / not published.
 | --- | --- |
 | `missing real recording` | `shot` path wrong or file not in the build directory |
 | `invalid recording interval` | `start/end` beyond the source, or the cut lands mid-action |
-| `recording speed outside 0.3x..3x` | shorten narration, widen the range or split the segment; every such segment is listed before anything renders |
+| `recording speed … outside 0.3x..3x` | too little or too much footage for the narration; the message names the lengths that fit — re-time the range, shorten the narration or split the segment. Preflight reports it before anything renders |
 | `recording ends after N of M frames` | the take is truncated — its header promises more than the file holds; re-record it or end the segment earlier |
 | `shot … is a file the renderer writes` | the take sits where the renderer writes; move it out of `tts/`, `review/`, `clips/`, `quality_gate/` or away from `screen_demo.mp4` |
 | `refusing to render: these outputs would overwrite a take` | the renderer's own last check found a take under a file it is about to write; move the take |
 | `L102` | the loudness measurement itself failed; the message carries the ffmpeg error |
 | `… below the 0.8 pass floor` | the review scored a dimension under 0.8 and still said pass; fix the material or list it under `critical` |
-| `narration synthesis failed for <id>` | the TTS service or the network failed; finished segments stay cached, so rerun |
+| `narration synthesis failed for <id>` | the TTS service or the network failed (preflight and render both synthesize); finished segments stay cached, so rerun |
 | `corrupt TTS clock cache` | delete the named file; the line is synthesized again |
 | `legacy TTS cache files are ignored` | files from an older version; delete them |
+| `label is too long for the chip row` | a label is a few words — about 24 character widths, a Latin letter about half; move the detail into the narration |
+| `chips must be one of […]` | the chip row is `top-left` or `top-right` |
 | Large black areas in a take | window off-screen or occluded during recording; re-record |
 | Subtitles clipped or covering controls | adjust `crop` or shorten the narration |
-| `C301` static cards cover too much | shorten the cards or record more of the feature |
+| `C301` static cards cover too much | shorten the cards or record more of the feature; preflight fails on the plan before anything is rendered |
 | Gate hard failure | open `report.json`, fix the material per the highest-severity item; never touch thresholds |
 | `missing visual review` | look at `review/sheet_NN.png` and the frames, complete `review/critic.draft.json`, save it as `visual-critic.json` |
 | `… was edited after rendering` | `episode.json`, `timeline.json`, a take or the generated note changed since the render; re-render |

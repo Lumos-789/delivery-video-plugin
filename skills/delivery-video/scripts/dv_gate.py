@@ -15,10 +15,28 @@ from dv_core import (
     H,
     PROFILE,
     W,
+    RenderError,
     probe_json,
     sha256,
     write_text_atomic,
 )
+
+
+def card_allowance(total: float, card_s: float) -> float:
+    """Seconds of cards a video may carry: a quarter of it, or in a short video up
+    to the allowance — but never more card time than real footage."""
+    return max(CARD_SHARE_MAX * total, min(CARD_SHORT_VIDEO_ALLOWANCE, total - card_s))
+
+
+def card_overrun(total: float, card_s: float) -> str | None:
+    """The C301 failure of a video whose cards exceed the allowance, else None."""
+    if card_s <= card_allowance(total, card_s):
+        return None
+    return (f"static cards take {card_s:.1f}s of a {total:.1f}s video; "
+            f"cards may cover {CARD_SHARE_MAX:.0%} of the video, or up "
+            f"to {CARD_SHORT_VIDEO_ALLOWANCE:g}s in a short video when "
+            "the footage runs longer -- cards frame the result, they "
+            "must not carry the demo")
 
 
 def parse_detects(log: str, key: str) -> list[dict]:
@@ -68,7 +86,10 @@ def quality_gate(video: Path, work: Path, exempt: list[dict] | None = None) -> d
     `exempt` holds in-video intervals that are static and silent by design
     (cards); they are cut out of every detected span before thresholds apply.
     """
-    work.mkdir(parents=True, exist_ok=True)
+    try:
+        work.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise RenderError(f"cannot create the gate report directory {work}: {exc}") from exc
     hard, warnings, notices, checks = [], [], [], {}
     info = probe_json(video)
     streams = info.get("streams") or []
@@ -117,17 +138,9 @@ def quality_gate(video: Path, work: Path, exempt: list[dict] | None = None) -> d
                     "content; inspect text at 1:1 before publishing"
                 ),
             })
-        # A quarter of the video, or in a short video up to the allowance — but never
-        # more card time than real footage.
-        card_limit = max(CARD_SHARE_MAX * total,
-                         min(CARD_SHORT_VIDEO_ALLOWANCE, total - card_s))
-        if card_s > card_limit:
-            hard.append({"code": "C301",
-                         "message": f"static cards take {card_s:.1f}s of a {total:.1f}s video; "
-                                    f"cards may cover {CARD_SHARE_MAX:.0%} of the video, or up "
-                                    f"to {CARD_SHORT_VIDEO_ALLOWANCE:g}s in a short video when "
-                                    "the footage runs longer -- cards frame the result, they "
-                                    "must not carry the demo"})
+        overrun = card_overrun(total, card_s)
+        if overrun:
+            hard.append({"code": "C301", "message": overrun})
 
     if audio_stream is not None:
         ebur = subprocess.run(

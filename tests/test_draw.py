@@ -89,5 +89,67 @@ class SubtitleHighlightTests(unittest.TestCase):
         self.assertEqual(set(outside), {(0, 0, 0)})
         margin = [image.getpixel((x, y)) for y in range(144, 186) for x in range(right - 18, right)]
         self.assertEqual(set(margin), {panel_fill})
+
+
+@unittest.skipUnless(have_dist("Pillow"), "Pillow is required")
+class HeaderChipTests(unittest.TestCase):
+    WHITE = (255, 255, 255)
+    MAJOR = (217, 119, 6)
+    EDGE = dv_draw.CHIP_EDGE
+
+    def render(self, severity=("", None), case: str = "", label: str = "入口",
+               position: str = "top-left"):
+        from PIL import Image, ImageDraw
+        image = Image.new("RGB", (dv_draw.W, dv_draw.H), self.WHITE)
+        draw = ImageDraw.Draw(image)
+        dv_draw.header(draw, dv_draw.load_fonts(), severity, case, label, position)
+        return image
+
+    def span(self, image, color: tuple) -> tuple[int, int]:
+        """Leftmost and rightmost pixel of `color` on the chip row's centre line."""
+        row = [x for x in range(image.width) if image.getpixel((x, 34)) == color]
+        return min(row), max(row)
+
+    def padding(self, image, color: tuple, left: int, right: int) -> set:
+        """Colours in the strip between two columns: a chip's padding holds its fill only."""
+        return {image.getpixel((x, 34)) for x in range(left, right + 1)}
+
+    def test_the_label_sits_on_a_backing_box_over_a_light_page(self):
+        image = self.render()
+        self.assertEqual(self.span(image, dv_draw.BACKING)[0], self.EDGE)
+        self.assertEqual(image.getpixel((self.EDGE - 4, 34)), self.WHITE)
+        self.assertEqual(self.padding(image, dv_draw.BACKING, self.EDGE, self.EDGE + 12),
+                         {dv_draw.BACKING})
+
+    def test_the_default_row_reads_severity_case_label_from_the_left_edge(self):
+        image = self.render(("P2 MAJOR", self.MAJOR), "REPRO", "复现")
+        severity, case, label = (self.span(image, color) for color in
+                                 (self.MAJOR, dv_draw.CASE_CHIP, dv_draw.BACKING))
+        self.assertEqual(severity[0], self.EDGE)
+        self.assertLess(severity[1], case[0])
+        self.assertLess(case[1], label[0])
+        self.assertEqual(self.padding(image, self.MAJOR, self.EDGE, self.EDGE + 12),
+                         {self.MAJOR})
+        self.assertEqual(image.getpixel((image.width - self.EDGE + 4, 34)), self.WHITE)
+
+    def test_top_right_mirrors_the_row_and_leaves_the_left_header_alone(self):
+        image = self.render(("P2 MAJOR", self.MAJOR), "REPRO", "复现", "top-right")
+        severity, case, label = (self.span(image, color) for color in
+                                 (self.MAJOR, dv_draw.CASE_CHIP, dv_draw.BACKING))
+        self.assertEqual(severity[1], image.width - self.EDGE)
+        self.assertLess(case[1], severity[0])
+        self.assertLess(label[1], case[0])
+        self.assertEqual(self.padding(image, self.MAJOR, image.width - self.EDGE - 12,
+                                      image.width - self.EDGE), {self.MAJOR})
+        self.assertEqual(image.getpixel((self.EDGE + 4, 34)), self.WHITE)
+        self.assertEqual(image.getpixel((image.width - self.EDGE + 4, 34)), self.WHITE)
+
+    def test_a_card_keeps_its_chips_in_the_configured_corner(self):
+        image = dv_draw.card_frame(dv_draw.load_fonts(), "两个用例全部通过", ("", None), "F-01",
+                                   "回读", "top-right")
+        self.assertEqual(self.span(image, dv_draw.CASE_CHIP)[1], image.width - self.EDGE)
+        self.assertGreater(self.span(image, dv_draw.CASE_CHIP)[0], image.width // 2)
+
+
 if __name__ == "__main__":
     unittest.main()

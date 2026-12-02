@@ -23,8 +23,14 @@ SPEED_MIN, SPEED_MAX = 0.3, 3.0
 SPEED_NOTICE = (0.7, 1.5)
 DEFAULT_LAYOUT = "fullbleed"
 LAYOUTS = ("banded", "fullbleed")
+# Where the chip row (case, label) sits. Most products keep their own header
+# top-left, so a recording needs the mirrored row to keep both readable.
+DEFAULT_CHIPS = "top-left"
+CHIP_POSITIONS = ("top-left", "top-right")
 # One narration segment should carry one thought; longer text only warns.
 NARRATION_SOFT_MAX = 50
+# A chip is a few words; a longer label would run its box off the frame.
+LABEL_MAX = 24
 LATIN_WEIGHT = 0.3
 SPEECH_UNITS_PER_SECOND = 4.2
 # Width of a latin character in subtitle lines, in CJK-character units.
@@ -78,8 +84,10 @@ CLIPS_DIR = "clips"
 # What the renderer writes itself. A take may not sit there: the renderer would
 # overwrite it. Assembly files start with "_" because a segment id never does.
 OUTPUT_DIRS = ("tts", "review", CLIPS_DIR, "quality_gate")
+# The artifact is assembled under this name and renamed once complete.
+STAGING_ARTIFACT = "screen_demo.rendering.mp4"
 OUTPUT_FILES = (
-    "screen_demo.mp4", "screen_demo.rendering.mp4", "timeline.json", "cover.png",
+    "screen_demo.mp4", STAGING_ARTIFACT, "timeline.json", "cover.png",
     "delivery.generated.md", "feedback.json", "feedback.generated.md", "visual-critic.json",
 )
 # Frame-count rounding and sparse last frames may fall this short before the

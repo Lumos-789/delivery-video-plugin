@@ -3,10 +3,15 @@
 
 Usage: preflight.py <build-dir>
 
-Reports the same episode validation render.py enforces: structure, recordings,
-intervals, crops, browser recording evidence, TTS cache contracts and narration
-lints. This script additionally holds the build-directory naming convention.
-FAIL means fix the material, not the thresholds.
+Runs everything render.py checks before its first frame. The episode structure
+(structure, recordings, intervals, crops, recording evidence, narration lints) is
+reported first and all at once; then the outputs the render would write are checked
+against the takes, every narration is synthesized (cached by content) and the timing
+plan printed: narration and footage length and the speed per segment, the video's
+total length and its card share. PREFLIGHT=PASS therefore means render.py will not
+stop on any rule preflight checks; a truncated recording is only discovered while
+its frames are read. This script additionally holds the build-directory naming
+convention. FAIL means fix the material, not the thresholds.
 """
 
 from __future__ import annotations
@@ -19,8 +24,21 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import argparse
 
-from dv_core import BUILD_NAME
+from dv_core import BUILD_NAME, RenderError
 from dv_episode import validate
+from dv_plan import describe, prepare, problems, retime_notice, summary
+
+
+def finish(errors: list[str], warnings: list[str]) -> int:
+    for warning in warnings:
+        print(f"WARN: {warning}")
+    for error in errors:
+        print(f"FAIL: {error}")
+    if errors:
+        print(f"PREFLIGHT=FAIL issues={len(errors)}")
+        return 1
+    print(f"PREFLIGHT=PASS warnings={len(warnings)}")
+    return 0
 
 
 def main() -> int:
@@ -29,7 +47,8 @@ def main() -> int:
     args = parser.parse_args()
 
     build_path = args.build.expanduser()
-    report = validate(build_path.resolve())
+    build = build_path.resolve()
+    report = validate(build)
     if build_path.is_dir() and not BUILD_NAME.fullmatch(build_path.name):
         report.errors.append(
             f"build directory {build_path.name!r} is rejected by preflight "
@@ -38,15 +57,23 @@ def main() -> int:
         )
     for note in report.notes:
         print(f"OK {note}")
-    for warning in report.warnings:
-        print(f"WARN: {warning}")
     if report.errors:
-        for error in report.errors:
-            print(f"FAIL: {error}")
-        print(f"PREFLIGHT=FAIL issues={len(report.errors)}")
-        return 1
-    print(f"PREFLIGHT=PASS warnings={len(report.warnings)}")
-    return 0
+        return finish(report.errors, report.warnings)
+    try:
+        planned = prepare(build, report)
+    except RenderError as exc:
+        return finish([str(exc)], report.warnings)
+    warnings = []
+    for item in planned:
+        print(f"PLAN {describe(item)}")
+        if item.problem:
+            continue
+        notice = retime_notice(item)
+        if notice:
+            warnings.append(f"{notice}; render.py calls it out again and it is disclosed "
+                            "in the generated note")
+    print(f"PLAN {summary(planned)}")
+    return finish(problems(planned), report.warnings + warnings)
 
 
 if __name__ == "__main__":

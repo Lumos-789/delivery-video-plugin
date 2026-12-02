@@ -5,12 +5,15 @@ from __future__ import annotations
 
 import dataclasses
 
-from dv_core import H, REPRO_PANEL_LIMIT, W, find_font
+from dv_core import DEFAULT_CHIPS, H, REPRO_PANEL_LIMIT, W, find_font
 
 SUBTITLE_Y = 1008
 CARD_TITLE_SIZE = 84
 CARD_MARGIN = 160
 CARD_LINE_GAP = 28
+BACKING = (16, 24, 43)
+CHIP_TOP, CHIP_BOTTOM, CHIP_EDGE, CHIP_PAD, CHIP_GAP = 12, 56, 56, 14, 12
+CASE_CHIP = (37, 99, 235)
 
 
 @dataclasses.dataclass
@@ -28,20 +31,30 @@ def load_fonts() -> Fonts:
                  find_font(CARD_TITLE_SIZE))
 
 
-def header(draw, fonts: Fonts, severity: tuple, case: str, label: str) -> None:
-    """Top-left chips: severity (feedback), case or phase, then the free label."""
-    x = 82
+def header(draw, fonts: Fonts, severity: tuple, case: str, label: str,
+           position: str = DEFAULT_CHIPS) -> None:
+    """Top chips: severity (feedback), case or phase, then the free label, each on
+    a backing box so it stays readable over a light page. `top-right` mirrors the
+    row for recordings whose own header sits top-left."""
+    chips = []
     if severity[1] is not None:
-        right = 56 + draw.textlength(severity[0], font=fonts.case) + 28
-        draw.rounded_rectangle((56, 12, right, 56), radius=8, fill=severity[1])
-        draw.text((70, 34), severity[0], font=fonts.case, fill="white", anchor="lm")
-        x = right + 12
+        chips.append((severity[0], fonts.case, severity[1], "white"))
     if case:
-        right = x + draw.textlength(case, font=fonts.case) + 28
-        draw.rounded_rectangle((x - 4, 12, right, 56), radius=8, fill=(37, 99, 235))
-        draw.text((x + 10, 34), case, font=fonts.case, fill="white", anchor="lm")
-        x = right + 12
-    draw.text((x, 34), label, font=fonts.label, fill=(190, 206, 230), anchor="lm")
+        chips.append((case, fonts.case, CASE_CHIP, "white"))
+    if label:
+        chips.append((label, fonts.label, BACKING, (190, 206, 230)))
+    edge = CHIP_EDGE if position == "top-left" else W - CHIP_EDGE
+    mid = (CHIP_TOP + CHIP_BOTTOM) // 2
+    for text, font, fill, ink in chips:
+        width = draw.textlength(text, font=font) + 2 * CHIP_PAD
+        if position == "top-left":
+            box, origin, anchor = (edge, CHIP_TOP, edge + width, CHIP_BOTTOM), edge + CHIP_PAD, "lm"
+            edge += width + CHIP_GAP
+        else:
+            box, origin, anchor = (edge - width, CHIP_TOP, edge, CHIP_BOTTOM), edge - CHIP_PAD, "rm"
+            edge -= width + CHIP_GAP
+        draw.rounded_rectangle(box, radius=8, fill=fill)
+        draw.text((origin, mid), text, font=font, fill=ink, anchor=anchor)
 
 
 def fit_text(draw, text: str, font, max_width: int) -> str:
@@ -85,7 +98,7 @@ def subtitle(draw, fonts: Fonts, line: list, layout: str, spoken: int) -> None:
     if layout == "fullbleed":
         right = W - left
         draw.rounded_rectangle((left - 26, SUBTITLE_Y - 34, right + 26, SUBTITLE_Y + 34),
-                               radius=12, fill=(16, 24, 43))
+                               radius=12, fill=BACKING)
     if head:
         draw.text((left, SUBTITLE_Y), head, font=fonts.subtitle, fill=SPOKEN, anchor="lm")
     if tail:
@@ -131,12 +144,13 @@ def wrap_text(text: str, font, max_width: int) -> list[str]:
     return lines
 
 
-def card_frame(fonts: Fonts, title: str, severity: tuple, case: str, label: str):
-    """A static title card: accent bar above the wrapped title, chips top-left."""
+def card_frame(fonts: Fonts, title: str, severity: tuple, case: str, label: str,
+               position: str = DEFAULT_CHIPS):
+    """A static title card: accent bar above the wrapped title, chips on top."""
     from PIL import Image, ImageDraw
-    frame = Image.new("RGB", (W, H), (16, 24, 43))
+    frame = Image.new("RGB", (W, H), BACKING)
     draw = ImageDraw.Draw(frame)
-    header(draw, fonts, severity, case, label)
+    header(draw, fonts, severity, case, label, position)
     lines = wrap_text(title, fonts.card, W - 2 * CARD_MARGIN)
     line_h = CARD_TITLE_SIZE + CARD_LINE_GAP
     top = 540 - line_h * len(lines) // 2 + 40

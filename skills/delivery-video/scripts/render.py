@@ -3,7 +3,7 @@
 
 Subcommands:
   render <build-dir>                    render all segments + run the built-in gate
-  gate --video <mp4> --work <dir>       run the delivery gate on any mp4 (attachment gate)
+  gate --video <mp4> [--work <dir>]     run the delivery gate on any mp4 (attachment gate)
 
 Requires: python3.9+, ffmpeg & ffprobe on PATH,
 `pip install "edge-tts>=7.3.1" Pillow`.
@@ -21,9 +21,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import argparse
-import asyncio
 import bisect
-import dataclasses
 import json
 import os
 import subprocess
@@ -31,8 +29,9 @@ import tempfile
 from collections.abc import Callable, Iterator
 
 from dv_core import (
-    CARD_DEFAULT,
     CLIPS_DIR,
+    DEFAULT_CHIPS,
+    DEFAULT_LAYOUT,
     FPS,
     H,
     LEAD,
@@ -40,7 +39,7 @@ from dv_core import (
     PAD_TOLERANCE,
     PHASE_LABELS,
     SEVERITIES,
-    SPEED_NOTICE,
+    STAGING_ARTIFACT,
     W,
     RenderError,
     check_tools,
@@ -48,12 +47,11 @@ from dv_core import (
     crop_error,
     duration,
     run,
-    same_file_key,
     sha256,
     write_text_atomic,
 )
 from dv_draw import card_frame, header, load_fonts, repro_panel, subtitle
-from dv_episode import Source, speed_error, validate
+from dv_episode import validate
 from dv_gate import quality_gate
 from dv_notes import (
     bind_feedback_evidence,
@@ -62,10 +60,9 @@ from dv_notes import (
     write_feedback_report,
     write_report,
 )
+from dv_plan import Planned, prepare, problems, retime_notice, summary
 from dv_review import build_review
-from dv_tts import Narration, cache_files, group_lines, synth
-
-STAGING_ARTIFACT = "screen_demo.rendering.mp4"
+from dv_tts import group_lines
 
 
 def segment_filter(crop: list[int] | None, layout: str, speed: float,
@@ -99,60 +96,7 @@ def narration_filter() -> str:
     return f"adelay={round(LEAD * 1000)}:all=1,apad"
 
 
-@dataclasses.dataclass
-class Planned:
-    """One segment with its narration synthesized and its timing already legal."""
-    segment: dict
-    seconds: float
-    source: Source | None = None
-    narration: Narration | None = None
-    speed: float | None = None
-    take_digest: str | None = None
-    evidence_digest: str | None = None
-
-    @property
-    def kind(self) -> str:
-        return self.segment.get("kind", "shot")
-
-
-def plan_segments(build: Path, segments: list, sources: dict, voice: str,
-                  rate: str) -> list:
-    """Phase 1: every narration is synthesized and every duration rule checked
-    before a single frame is rendered, so a bad segment costs no render time.
-    Take fingerprints are taken here, before anything could touch a take."""
-    planned, problems = [], []
-    take_digests: dict = {}
-    for segment in segments:
-        narration = None
-        if segment.get("text"):
-            narration = asyncio.run(synth(segment, voice, rate, build))
-        if segment.get("kind", "shot") == "card":
-            seconds = narration.seconds if narration else float(
-                segment.get("duration", CARD_DEFAULT))
-            planned.append(Planned(segment, seconds, narration=narration))
-            continue
-        error = speed_error(segment, narration.seconds)
-        if error:
-            problems.append(error)
-            continue
-        source = sources[segment["id"]]
-        if source.path not in take_digests:
-            evidence = source.path.with_suffix(".evidence.json")
-            take_digests[source.path] = (
-                sha256(source.path), sha256(evidence) if evidence.is_file() else None)
-        take_digest, evidence_digest = take_digests[source.path]
-        span = float(segment["end"]) - float(segment["start"])
-        planned.append(Planned(segment, narration.seconds, source, narration,
-                               span / narration.seconds, take_digest, evidence_digest))
-    if problems:
-        raise RenderError(
-            "nothing rendered yet; fix these segments first:\n"
-            + "\n".join(f"  - {problem}" for problem in problems)
-        )
-    return planned
-
-
-def chips(item: Planned, feedback: dict | None) -> tuple:
+def header_chips(item: Planned, feedback: dict | None) -> tuple:
     segment = item.segment
     case = (PHASE_LABELS.get(segment.get("phase", ""), "") if feedback
             else segment.get("case", ""))
@@ -209,7 +153,7 @@ def encode_frames(build: Path, segment_id: str, seconds: float, frames: Iterator
 
 
 def shot_frames(item: Planned, build: Path, feedback: dict | None, layout: str,
-                log: dict) -> Iterator[bytes]:
+                chips: str, log: dict) -> Iterator[bytes]:
     from PIL import Image, ImageDraw
     segment, source = item.segment, item.source
     start, end = float(segment["start"]), float(segment["end"])
@@ -222,7 +166,7 @@ def shot_frames(item: Planned, build: Path, feedback: dict | None, layout: str,
             raise RenderError(error)
     vf = segment_filter(crop, layout, item.speed, item.seconds)
     fonts = load_fonts()
-    severity, case = chips(item, feedback)
+    severity, case = header_chips(item, feedback)
     lines = group_lines(item.narration.chars)
     starts = [line[0]["start_ms"] for line in lines]
     repro_steps = list((feedback or {}).get("repro") or [])
@@ -245,7 +189,7 @@ def shot_frames(item: Planned, build: Path, feedback: dict | None, layout: str,
                     "the take or end the segment earlier")
             frame = Image.frombytes("RGB", (W, H), content)
             draw = ImageDraw.Draw(frame)
-            header(draw, fonts, severity, case, segment["label"])
+            header(draw, fonts, severity, case, segment["label"], chips)
             if show_repro:
                 repro_panel(draw, fonts, repro_steps)
             state = subtitle_state(lines, starts, frame_index)
@@ -261,13 +205,13 @@ def shot_frames(item: Planned, build: Path, feedback: dict | None, layout: str,
         decode_log.close()
 
 
-def card_frames(item: Planned, feedback: dict | None) -> Iterator[bytes]:
+def card_frames(item: Planned, feedback: dict | None, chips: str) -> Iterator[bytes]:
     from PIL import ImageDraw
     segment = item.segment
     fonts = load_fonts()
-    severity, case = chips(item, feedback)
+    severity, case = header_chips(item, feedback)
     title = segment.get("title") or segment["text"]
-    base = card_frame(fonts, title, severity, case, segment.get("label") or "")
+    base = card_frame(fonts, title, severity, case, segment.get("label") or "", chips)
     narrated = item.narration if segment.get("text") not in (None, title) else None
     lines = group_lines(narrated.chars) if narrated else []
     starts = [line[0]["start_ms"] for line in lines]
@@ -296,14 +240,14 @@ def write_audio(item: Planned, build: Path) -> Path:
 
 
 def render_item(item: Planned, build: Path, feedback: dict | None = None,
-                layout: str = "banded") -> Path:
+                layout: str = DEFAULT_LAYOUT, chips: str = DEFAULT_CHIPS) -> Path:
     log = {"decode": ""}
     if item.kind == "card":
         clip = encode_frames(build, item.segment["id"], item.seconds,
-                             card_frames(item, feedback), lambda: "")
+                             card_frames(item, feedback, chips), lambda: "")
     else:
         clip = encode_frames(build, item.segment["id"], item.seconds,
-                             shot_frames(item, build, feedback, layout, log),
+                             shot_frames(item, build, feedback, layout, chips, log),
                              lambda: log["decode"])
     write_audio(item, build)
     speed = f" {item.speed:.2f}x" if item.speed is not None else ""
@@ -394,30 +338,6 @@ def clear_stale(build: Path) -> None:
         path.unlink(missing_ok=True)
 
 
-def guard_outputs(build: Path, segments: list, sources: dict, voice: str, rate: str) -> None:
-    """Last line of defence for takes: nothing the renderer is about to write may be a
-    take, however the take's path is spelled (case, symlinks)."""
-    takes = {same_file_key(source.path) for source in sources.values()}
-    outputs = [build / name for name in (
-        "screen_demo.mp4", STAGING_ARTIFACT, "timeline.json", "cover.png",
-        "delivery.generated.md", "feedback.json", "feedback.generated.md")]
-    outputs += [build / "quality_gate" / "report.json", build / "review" / "critic.draft.json"]
-    outputs += [build / CLIPS_DIR / name for name in (
-        "_video.txt", "_audio.txt", "_picture.mp4", "_voice.wav", "_assembled.mp4")]
-    for segment in segments:
-        segment_id = segment["id"]
-        outputs += [build / CLIPS_DIR / f"{segment_id}.mp4",
-                    build / CLIPS_DIR / f"{segment_id}.wav"]
-        outputs += [build / "review" / "frames" / f"{segment_id}-{mark}.png"
-                    for mark in ("start", "mid", "end")]
-        if segment.get("text"):
-            outputs += list(cache_files(build, segment_id, segment["text"], voice, rate))
-    hits = sorted(str(path) for path in outputs if same_file_key(path) in takes)
-    if hits:
-        raise RenderError("refusing to render: these outputs would overwrite a take: "
-                          + ", ".join(hits))
-
-
 def cmd_render(build: Path) -> int:
     validation = validate(build)
     for note in validation.notes:
@@ -431,22 +351,26 @@ def cmd_render(build: Path) -> int:
     episode = validation.episode
     segments = episode["segments"]
     feedback = episode.get("issue") if episode.get("intent") == "feedback" else None
-    layout = validation.layout
-    voice, rate = episode["voice"], episode.get("rate", "+5%")
+    layout, chips = validation.layout, validation.chips
 
     clear_stale(build)
-    guard_outputs(build, segments, validation.sources, voice, rate)
-    planned = plan_segments(build, segments, validation.sources, voice, rate)
+    planned = prepare(build, validation)
+    issues = problems(planned)
+    if issues:
+        raise RenderError(
+            "nothing rendered yet; fix these first:\n"
+            + "\n".join(f"  - {issue}" for issue in issues)
+        )
+    print(f"PLAN {summary(planned)}", flush=True)
     tracks, timeline, retimed, offset = [], [], [], 0.0
     for item in planned:
-        tracks.append(render_item(item, build, feedback, layout))
+        tracks.append(render_item(item, build, feedback, layout, chips))
         timeline.append(timeline_entry(item, offset))
-        if item.speed is not None and not SPEED_NOTICE[0] <= item.speed <= SPEED_NOTICE[1]:
+        notice = retime_notice(item)
+        if notice:
             retimed.append({"id": item.segment["id"], "speed": round(item.speed, 3)})
             note = "feedback.generated.md" if feedback is not None else "delivery.generated.md"
-            print(f"WARN {item.segment['id']}: playback {item.speed:.2f}x -- the footage is "
-                  f"{'fast-forwarded' if item.speed > 1 else 'slowed down'}; "
-                  f"it is disclosed in {note}", flush=True)
+            print(f"WARN {notice}; it is disclosed in {note}", flush=True)
         offset += item.seconds
 
     final = assemble(build, tracks, offset)
@@ -545,8 +469,9 @@ def main() -> int:
     render_parser.add_argument("build", type=Path, help="build directory holding episode.json")
     gate_parser = sub.add_parser("gate", help="delivery gate for any mp4 (attachment gate)")
     gate_parser.add_argument("--video", type=Path, required=True)
-    gate_parser.add_argument("--work", type=Path, required=True,
-                             help="output directory for report.json")
+    gate_parser.add_argument("--work", type=Path,
+                             help="directory for report.json (default: "
+                                  "quality_gate-attachment next to the video)")
     gate_parser.add_argument("--timeline", type=Path,
                              help="timeline.json of a render whose cards may stay static")
     args = parser.parse_args()
@@ -554,8 +479,10 @@ def main() -> int:
         if args.command == "render":
             return cmd_render(args.build.expanduser().resolve())
         timeline = args.timeline.expanduser().resolve() if args.timeline else None
-        return cmd_gate(args.video.expanduser().resolve(), args.work.expanduser().resolve(),
-                        timeline)
+        video = args.video.expanduser().resolve()
+        work = (args.work.expanduser().resolve() if args.work
+                else video.with_name("quality_gate-attachment"))
+        return cmd_gate(video, work, timeline)
     except RenderError as exc:
         print(f"FAIL: {exc}", file=sys.stderr, flush=True)
         return 1

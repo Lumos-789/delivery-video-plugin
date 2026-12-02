@@ -175,6 +175,13 @@ class QualityGateDetectTests(unittest.TestCase):
                                loudnorm_ok=False)
         self.assertIn("L102", [item["code"] for item in report["hard_failures"]])
         self.assertEqual(report["status"], "fail")
+
+    def test_a_report_path_that_cannot_be_created_is_a_clean_fail(self):
+        self.work = self.video.parent / "gate"
+        self.work.write_bytes(b"not a directory")
+        with self.assertRaisesRegex(dv_gate.RenderError,
+                                    "cannot create the gate report directory"):
+            self.run_gate({"blackdetect": "", "freezedetect": "", "silencedetect": ""})
     def test_a_short_video_may_carry_a_normal_opening_and_closing_card(self):
         cards = [{"start": 0.0, "end": 4.0}, {"start": 10.0, "end": 12.0}]
 
