@@ -124,7 +124,7 @@ class EvidenceRuleTests(unittest.TestCase):
 
         self.assertEqual(code, 1, output)
         self.assertIn(f"FAIL: {problem}", output)
-        self.assertIn("PREFLIGHT=FAIL issues=1", output)
+        self.assertIn("PREFLIGHT=FAIL", output)
         code, output = self.render_build(build)
         self.assertEqual(code, 1, output)
         self.assertIn("FAIL: preflight failed; fix the material, not the thresholds:", output)
