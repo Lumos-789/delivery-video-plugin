@@ -1,3 +1,5 @@
+import contextlib
+import io
 import sys
 import unittest
 from pathlib import Path
@@ -7,6 +9,16 @@ sys.dont_write_bytecode = True
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "delivery-video" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import render  # noqa: E402
+
+
+class HelpTests(unittest.TestCase):
+    def test_the_gate_usage_names_the_timeline_option(self):
+        out = io.StringIO()
+        with mock.patch.object(sys, "argv", ["render.py", "--help"]), \
+                contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as stopped:
+            render.main()
+        self.assertEqual(stopped.exception.code, 0)
+        self.assertRegex(out.getvalue(), r"gate --video <mp4> \[--work <dir>\] \[--timeline")
 
 
 class SegmentFilterTests(unittest.TestCase):

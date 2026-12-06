@@ -1,7 +1,22 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { apply, inject, name } from "../index.js";
+
+// What `npm pack` takes from `files`: an entry naming a directory takes everything
+// below it, whatever the ignore files say; anything else is a glob.
+function shipped(files, path) {
+  return files.some((entry) => {
+    if (entry.endsWith("/")) return path.startsWith(entry);
+    const onDisk = fileURLToPath(new URL(`../${entry}`, import.meta.url));
+    if (existsSync(onDisk) && statSync(onDisk).isDirectory()) {
+      return path.startsWith(`${entry}/`);
+    }
+    const source = entry.split("*").map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("[^/]*");
+    return new RegExp(`^${source}$`).test(path);
+  });
+}
 
 function createAgent(registrations) {
   let active = true;
@@ -138,4 +153,20 @@ test("ZCode manifest uses one skills root and stays in version sync", () => {
 
   assert.equal(manifest.skills, "skills");
   assert.equal(manifest.version, packageJson.version);
+});
+
+test("the package ships the scripts without their bytecode caches", () => {
+  const { files } = JSON.parse(
+    readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+  );
+  const scripts = "skills/delivery-video/scripts/";
+  const sources = readdirSync(new URL(`../${scripts}`, import.meta.url), { withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => scripts + entry.name);
+
+  assert.ok(sources.length > 0);
+  assert.equal(shipped(files, `${scripts}__pycache__/render.cpython-314.pyc`), false);
+  for (const path of sources) {
+    assert.equal(shipped(files, path), true, path);
+  }
 });

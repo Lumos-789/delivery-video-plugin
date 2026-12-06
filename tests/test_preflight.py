@@ -132,6 +132,8 @@ class PreflightBuildTests(unittest.TestCase):
         )
         self.assertNotIn("accepted by render.py", output)
         self.assertEqual(self.tts_calls, [])
+        self.assertIn("use screen_demo or screen_demo-<slug> (ASCII letters, digits, _ and -)",
+                      output)
 
     def test_preflight_synthesizes_the_narration_and_prints_the_timing_plan(self):
         build = self.make_build("screen_demo-plan", resolution="1920x1080")
@@ -217,6 +219,30 @@ class PreflightBuildTests(unittest.TestCase):
         self.assertEqual(code, 1, output)
         self.assertIn("FAIL: refusing to render: these outputs would overwrite a take:", output)
         self.assertEqual(self.tts_calls, [])
+
+
+class MissingToolTests(unittest.TestCase):
+    """No dependency needed: a missing ffmpeg or ffprobe is named with its install
+    step and stops the preflight before the episode is read."""
+
+    def test_a_missing_tool_is_named_with_its_install_step_and_stops_the_preflight(self):
+        real_which = shutil.which
+        with tempfile.TemporaryDirectory(prefix="dv-preflight-tools-") as tmp:
+            build = Path(tmp) / "screen_demo"
+            build.mkdir()
+            (build / "episode.json").write_text("{", encoding="utf-8")
+            for tool in ("ffmpeg", "ffprobe"):
+                with self.subTest(tool=tool):
+                    out = io.StringIO()
+                    with mock.patch.object(shutil, "which", side_effect=lambda name, tool=tool:
+                                           None if name == tool else real_which(name)), \
+                            mock.patch.object(sys, "argv", ["preflight.py", str(build)]), \
+                            contextlib.redirect_stdout(out):
+                        code = preflight.main()
+                    self.assertEqual(code, 1, out.getvalue())
+                    self.assertIn(f"FAIL: {tool} is not on PATH; install ffmpeg and make sure "
+                                  "both binaries are on PATH", out.getvalue())
+                    self.assertNotIn("episode.json", out.getvalue())
 
 
 if __name__ == "__main__":

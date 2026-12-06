@@ -172,6 +172,8 @@ class QualityGateDetectTests(unittest.TestCase):
         report = self.run_gate(logs, exempt=[{"start": 0.0, "end": 3.0}])
         self.assertEqual([item["code"] for item in report["hard_failures"]], ["T304"])
         self.assertIn("20% of the footage", report["hard_failures"][0]["message"])
+        self.assertEqual(report["hard_failures"][0]["message"],
+                         "frozen frames are 20% of the footage; cut waiting segments")
 
     def test_a_failed_loudness_measurement_is_a_hard_failure(self):
         report = self.run_gate({"blackdetect": "", "freezedetect": "", "silencedetect": ""},

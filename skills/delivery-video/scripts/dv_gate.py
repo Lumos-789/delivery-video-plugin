@@ -233,7 +233,7 @@ def quality_gate(video: Path, work: Path, exempt: list[dict] | None = None) -> d
                 footage = total - card_s
                 if name == "freeze" and footage > 0 and sum(lengths) / footage >= 0.20:
                     hard.append({"code": "T304",
-                                 "message": f"frozen frames are {sum(lengths)/footage:.0%} of the footage; cut waiting segments or raise playback speed"})
+                                 "message": f"frozen frames are {sum(lengths)/footage:.0%} of the footage; cut waiting segments"})
     status = "fail" if hard else "pass"
     score = max(0, 100 - 10 * len(hard) - 2 * len(warnings))
     report = {"profile": PROFILE, "status": status, "video": video.name,

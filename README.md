@@ -18,7 +18,7 @@ In DeepSeek Harness, the skill is registered in both the Host and each live Agen
    markdown bytes, so `verify_delivery.py` fails when the report was edited after rendering,
    or the markdown is missing or was edited after rendering. Copy `examples/feedback-episode.example.json` as a
    starting point. The same quality gate applies.
-4. **Self-contained renderer** — `render.py` synthesizes every narration via edge-tts first (cached by content, word-boundary clocks), checks every segment's speed before rendering a frame, then times each segment to its narration (0.3x–3x speed is hard-checked, never clamped — out of range fails; anything outside 0.7x–1.5x is called out and disclosed), draws the label chip and karaoke subtitles, concatenates, loudness-normalizes to −14 LUFS, and runs the built-in quality gate. Output: `screen_demo.mp4` (1920×1080, 30fps, h264 with AAC audio — a non-AAC track is a gate warning `E102`, not a failure), `timeline.json`, `delivery.generated.md`, the `review/` packet, `quality_gate/report.json`.
+4. **Self-contained renderer** — `render.py` synthesizes every narration via edge-tts first (cached by content, word-boundary clocks), checks every segment's speed before rendering a frame, then times each segment to its narration (0.3x–3x speed is hard-checked, never clamped — out of range fails; anything outside 0.7x–1.5x is called out and disclosed), draws the label chip and karaoke subtitles, concatenates, loudness-normalizes to −14 LUFS, and runs the built-in quality gate. Output: `screen_demo.mp4` (1920×1080, 30fps, h264 with AAC audio — a non-AAC track is a gate warning `E102`, not a failure), `timeline.json`, `cover.png`, `delivery.generated.md`, the `review/` packet, `quality_gate/report.json`.
 5. **Fail-loud checks** — `preflight.py` runs the checks `render.py` makes before its first frame and prints the timing plan: the structure, intervals, crops, recording evidence and narration lints first, then the check that nothing the render writes is a take, the synthesized narration (cached) with each segment's speed, the video's length and its card share — so `PREFLIGHT=PASS` means the render clears every rule preflight checks (a truncated recording is only found while its frames are read). `render.py` enforces the same checks and refuses to render on any error. `verify_delivery.py` verifies the finished artifact, every gate binding (script, timeline, takes, generated note) and the visual review record.
 6. **Attachment gate** — `render.py gate` runs the same hard checks on any mp4 before it goes into a ticket, chat or customer channel; a video rendered by this plugin is already gated by its own render.
 
@@ -42,12 +42,39 @@ The renderer needs a CJK font for Chinese labels and subtitles. macOS and Window
 ## Side effects (disclosed for review)
 
 - **Network**: narration synthesis calls the public edge-tts (Microsoft Cognitive Services) endpoint; no other network access.
-- **Files**: writes its outputs only inside the build directory you pass in (`tts/` cache, per-segment clips, final mp4, `review/` packet, generated note, gate reports); for `render.py gate` without `--work`, the report goes to a `quality_gate-attachment/` folder next to the gated video; ffmpeg's stderr goes to short-lived temporary files. It never writes `visual-critic.json` and never writes into the plugin directory.
-- **Commands**: runs `ffmpeg`/`ffprobe` locally; the skill never uploads, publishes or deletes anything by itself.
+- **Files**: writes its outputs only inside the build directory you pass in (`tts/` cache, per-segment clips, final mp4, `cover.png`, `review/` packet, generated note, gate reports); for `render.py gate` without `--work`, the report goes to a `quality_gate-attachment/` folder next to the gated video; ffmpeg's stderr goes to short-lived temporary files. It never writes `visual-critic.json` and never writes into the plugin directory.
+- **Overwrites and deletes**: a render overwrites its own outputs in the build directory. When it starts it deletes what an interrupted earlier run left behind — `screen_demo.rendering.mp4` and every `*.tmp` file in the build root and in `tts/`, `review/`, `clips/` and `quality_gate/` — and it replaces the previous `cover.png` and the previous `review/frames/*.png` and `review/sheet_*.png`. Takes and any other file are never deleted.
+- **Commands**: runs `ffmpeg`/`ffprobe` locally; the skill never uploads, publishes or deletes anything outside its own build directory by itself.
+
+## Install
+
+```bash
+# ZCode
+zcode plugins install delivery-video@dev-oss-projects
+
+# DeepSeek Harness (DSH bundle)
+dsh plugin add /path/to/delivery-video-plugin
+```
+
+Either way the skill is exposed under `skills/delivery-video/`. `dev-oss-projects` is the marketplace this plugin is registered in; use the name of the marketplace you added it from.
+
+### Upgrade
+
+```bash
+zcode plugins update delivery-video
+```
+
+Behavior changes between versions are listed under "Behavior changes to know before upgrading" in [CHANGELOG.md](CHANGELOG.md); read them before upgrading.
+
+### Uninstall
+
+```bash
+zcode plugins uninstall delivery-video     # asks for confirmation; --force skips it
+```
+
+This removes the plugin and its skill from ZCode. `pip uninstall edge-tts Pillow` is optional — only if nothing else on the machine needs them. Build directories (`screen_demo*/` with the takes, `episode.json`, the artifact and its gate reports) belong to you: they stay where they are.
 
 ## Quick start
-
-Install: `dsh plugin add /path/to/delivery-video-plugin` (DSH bundle). It exposes the skill in `skills/delivery-video/`.
 
 1. Record real takes of the feature with your usual tool (macOS `Cmd+Shift+5`, OBS, or a scripted browser screencast — see the skill's recording reference). For two or more acceptance cases, list them first using `examples/cases.example.md` as a template, then record one real run per case.
 2. Create `build/screen_demo-<slug>/episode.json` (copy `examples/episode.example.json`).
@@ -68,8 +95,10 @@ python3 <skill>/scripts/verify_delivery.py build/screen_demo-myfeature
 Run the unit tests with:
 
 ```bash
-python3 -m unittest discover -s tests -v
+python3 -B -m unittest discover -s tests -v && node --test tests/test_plugin.mjs
 ```
+
+The rendering, preflight and narration tests only run when that interpreter has `edge-tts` and Pillow and `ffmpeg`/`ffprobe` are on PATH; otherwise they are skipped and the summary line ends in `skipped=N`. `npm test` runs the same two halves after checking for these dependencies, and stops when one is missing.
 
 Suggested trial prompt after install: *"用 delivery-video 把这个项目刚完成的功能录成一段 90 秒交付演示视频"* — the skill will walk verification, storyboard, recording guidance, recipe assembly, render and gating.
 

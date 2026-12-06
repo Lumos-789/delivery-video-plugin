@@ -2,7 +2,7 @@
 
 ## episode.json fields
 
-`render.py render <build>` reads `<build>/episode.json`. Build directories are named `screen_demo` or `screen_demo-<slug>`.
+`render.py render <build>` reads `<build>/episode.json`. Build directories are named `screen_demo` or `screen_demo-<slug>`, the slug being ASCII letters, digits, `_` and `-`; `preflight.py` rejects other names (`render.py` itself accepts any).
 
 | Field | Required | Notes |
 | --- | --- | --- |
@@ -33,7 +33,7 @@
 
 A card is drawn by the renderer: dark canvas, an accent bar, the `title` in large type and the usual chips. With `text` the card is narrated like any shot and lasts as long as its narration; when the text differs from the title it also runs as a subtitle. Without `text` the card is silent for `duration`. A card must not carry `shot`, `start`, `end`, `source` or `crop`.
 
-The gate treats a card's interval as allowed to be still and silent: those intervals are cut out of the black, freeze and silence scans, they are listed in the report under `exempt`, and `T304` is measured against the remaining footage. Cards may not carry the demo: `C301` fails a video whose cards exceed 25% of its length, or 8 seconds in a shorter video, and any video whose cards run longer than its real footage. A narrated opening and a closing card of up to 8 seconds together are fine in a short video. A closing card is a result state when its title states the result. The plan knows the card share before anything is rendered, so `preflight.py` fails there first and `render.py` refuses to start on the same rule.
+The gate treats a card's interval as allowed to be still and silent: those intervals are cut out of the black, freeze and silence scans, they are listed in the report under `exempt`, and `T304` is measured against the remaining footage. That makes a closing card the way to end on a result that has no moving picture. Cards may not carry the demo. They may cover a quarter of the video; in a video shorter than 32 seconds, where a quarter is less than 8 seconds, up to 8 seconds instead — but never more than the real footage. `C301` fails a video beyond that: 6 seconds of cards in a 20-second video and 5 in a 10-second one pass, 8 seconds in a 31-second video pass while 8.1 fail, and in a 40-second video the limit is 10 seconds. A narrated opening and a closing card of up to 8 seconds together are fine in a short video whose footage runs at least as long. A closing card is a result state when its title states the result. The plan knows the card share before anything is rendered, so `preflight.py` fails there first and `render.py` refuses to start on the same rule.
 
 ### Feedback issues
 
@@ -77,14 +77,15 @@ fix, a root cause or coverage of other environments.
 
 ### Case list (recommended, not enforced)
 
-Only for a video covering two or more cases: write one row per case — case id, what it proves, entry, precondition/data, expected observable result — and reuse the same ids in take names, `episode.json` and the delivery note. Keep it in the target project beside the build directory, never in the plugin; template: `examples/cases.example.md`.
+Only for a video covering two or more cases: write one row per case — case id, what it proves, entry, precondition/data, expected observable result — and reuse the same ids in take names, `episode.json` and the delivery note. Keep it in the target project beside the build directory, never in the plugin; template: `examples/cases.example.md` in the plugin root, beside `skills/`.
 
 ### Choosing time ranges
 
 - Leave 0.3–0.8s before the action starts so the entry reads.
 - Success feedback, read-back and key states must fall inside the range.
 - The last segment must be a result, not a waiting state.
-- A stretch of static frames longer than ~2s inside a take means cut it: idle time makes the whole video feel stuck (`T301` fires on a ≥2s frozen span, `T304` when frozen frames reach 20% of the footage).
+- A stretch of static frames longer than 2s inside a take means cut it: idle time makes the whole video feel stuck. `T301` fires on a frozen span of 2s or longer, `T304` when frozen frames reach 20% of the footage — and a result page held still under its narration is such a stretch. A mouse cursor, a spinner or a highlight moving over the page does not save it; what counts is the page itself changing (scrolled, or with a large part of it moving).
+- Three ways out of a still result page: keep the page itself changing while it is narrated; keep the still shot under 2s on screen, which only holds while still frames stay under a fifth of the footage; or end on a closing card, whose interval the gate leaves out. Playing the range faster is not one of them — a narrated shot stays on screen exactly as long as its narration, so a wider range at a higher speed brings in more of the same page and the frozen share stays where it was.
 - You may cut waiting gaps, but never merge pieces of different runs into one success.
 - Playback speed lands between 0.3x and 3x by construction: below it there is too little footage for the narration, above it too much. Split or trim instead of forcing — the failure names the footage and narration lengths that would fit, and the plan reports it before anything is rendered. Outside 0.7x–1.5x the plan and the render call the segment out and the generated note discloses it.
 - Aim for 15–35 characters per narration segment; important results get their own segment.
@@ -102,7 +103,7 @@ Segments with `source: "demo-stage"` come from a headless scripted-stage tool. T
 
 Narration is cached by content at `tts/<segment-id>.<key>.mp3` + `tts/<segment-id>.<key>.json`, where `key` is derived from the text, the voice and the rate. A cached pair is reused only for exactly that combination; change any of the three and the line is synthesized again — nothing has to be deleted. Both halves are written atomically, so an incomplete pair is a plain cache miss. Files named `tts/<id>.mp3` or `tts/<id>.json` without a key come from older versions: they are ignored, and preflight lists them once so they can be deleted.
 
-`preflight.py` synthesizes any missing narration and checks every segment's speed, so a passing preflight is followed by a render that clears every rule preflight checks: nothing is rendered before every narration exists and every duration rule holds. What preflight cannot see is a recording that delivers fewer frames than its header promises; the render reports that while it reads the frames.
+`preflight.py` synthesizes any missing narration and checks every segment's speed, so a passing preflight is followed by a render that clears every rule preflight checks: nothing is rendered before every narration exists and every duration rule holds. What preflight cannot see is a recording that delivers fewer frames than its header promises — the render reports that while it reads the frames — or a still page under narration, which only the gate judges, after the render (see Choosing time ranges).
 
 ### The plan
 
@@ -115,7 +116,7 @@ PLAN 99-close: card, 2.00s
 PLAN 2 segment(s), 12.80s in total (footage 10.80s, cards 2.00s)
 ```
 
-Narration seconds are the segment's on-screen length: the spoken audio plus a 0.15s lead-in and a 0.45s tail, aligned to whole frames. A narrated card shows `narration <seconds>`, a silent one its `duration`. Use the plan to fit footage to narration before rendering: a shot plays at real time when its footage range is about as long as its narration.
+Narration seconds are the segment's on-screen length: the spoken audio plus a 0.15s lead-in and a 0.45s tail, aligned to whole frames. A narrated card shows `narration <seconds>`, a silent one its `duration`. `footage` means two different lengths on the two kinds of line: in a segment's line it is the length of the source range (`end` − `start`), before playback speed; in the summary line it is the on-screen time of all shot segments together, as opposed to `cards`. The two agree only when every shot plays at real time — above, the source range is 11.00s long and the shot is on screen for 10.80s. Use the plan to fit footage to narration before rendering: a shot plays at real time when its footage range is about as long as its narration.
 
 ## What a render writes
 
@@ -123,7 +124,7 @@ Narration seconds are the segment's on-screen length: the spoken audio plus a 0.
 | --- | --- |
 | `screen_demo.mp4` | the artifact: 1920x1080, 30fps, h264, narrated, loudness-normalized. Written under a staging name and renamed once complete, so an interrupted re-render leaves the previous artifact intact |
 | `timeline.json` | per segment: kind, in-video range, label and case; shots add the source file, source range, playback speed, the take's SHA256 and, for an evidence-backed take, the evidence file's SHA256; cards add the title |
-| `cover.png` | the frame at 2s |
+| `cover.png` | the frame at 2s; a video of 2s or shorter is represented by its frame 0.1s before the end. The render fails when no cover frame can be taken |
 | `clips/` | the per-segment clips and the assembly files (named with a leading `_`); safe to delete |
 | `review/frames/<id>-start\|mid\|end.png` | full-resolution first, middle and last frame of every segment |
 | `review/sheet_NN.png` | contact sheets, six segments per page, captioned with range and playback speed |
@@ -190,8 +191,8 @@ For an attachment gate on an arbitrary mp4, run `render.py gate --video <mp4>` �
 | `M111` low bitrate notice | possible text softness on dense pages | inspect at 1:1 first; sparse static UIs can compress legitimately. Re-record or re-encode only if text actually smears |
 | `M104` decode error | the video stops or breaks off partway | the file is damaged — a copy that did not finish transferring, or a hand re-encode that failed; restore the gated file or re-render |
 | `B101` black frames | "is it broken?" | the window was off-screen or occluded while recording; re-record |
-| `T301` long freeze | "is the player stuck?" | cut waiting ranges or add narration/interaction |
-| `T304` frozen-heavy | sluggish, "laggy" overall | speed up ranges, drop idle segments, give results their own segment |
+| `T301` long freeze | "is the player stuck?" | cut the still range out of the shot. A result page held still under its narration fails even with a cursor or highlight on it — keep the page itself changing, keep the shot under 2s (see `T304`), or end on a closing card |
+| `T304` frozen-heavy | sluggish, "laggy" overall | cut waiting segments; still frames have to stay under a fifth of the footage. Playing a narrated shot faster does not help — it stays on screen as long as its narration |
 | `E301` long silence | the narration dropped out | keep narration on the result, cut idle ranges |
 | `C301` too many cards | a slideshow, not a demo | shorten the cards or record more of the feature |
 | `L101`/`L102` loudness | too quiet or deafening, or not measurable at all | re-render with narration; `L102` means the measurement itself failed and carries the ffmpeg error |
@@ -254,8 +255,9 @@ Awaiting user review — not uploaded / not published.
 
 | Symptom | Fix |
 | --- | --- |
-| `missing real recording` | `shot` path wrong or file not in the build directory |
-| `invalid recording interval` | `start/end` beyond the source, or the cut lands mid-action |
+| `missing or empty recording <path>` | `shot` names the wrong path or an empty file |
+| `require 0 <= start < end` / `interval ends at … beyond source duration` | `start`/`end` fall outside the take; re-time the range so the whole action is inside it |
+| `HARD FAIL T301` / `T304` on a still result page | a cursor or highlight on the page does not save it, and playing the range faster does not help; keep the page itself changing, keep the shot under 2s with still frames under a fifth of the footage, or end on a closing card (see Choosing time ranges) |
 | `recording speed … outside 0.3x..3x` | too little or too much footage for the narration; the message names the lengths that fit — re-time the range, shorten the narration or split the segment. Preflight reports it before anything renders |
 | `recording ends after N of M frames` | the take is truncated — its header promises more than the file holds; re-record it or end the segment earlier |
 | `shot … is a file the renderer writes` | the take sits where the renderer writes; move it out of `tts/`, `review/`, `clips/`, `quality_gate/` or away from `screen_demo.mp4` |
@@ -268,13 +270,13 @@ Awaiting user review — not uploaded / not published.
 | `label is too long for the chip row` | a label is a few words — about 24 character widths, a Latin letter about half; move the detail into the narration |
 | `case is too long for the chip row` | a case id is a few characters and has the same limit as the label; keep the id and move the detail into the narration |
 | `chips must be one of […]` | the chip row is `top-left` or `top-right` |
-| Large black areas in a take | window off-screen or occluded during recording; re-record |
+| `HARD FAIL B101` black frames | the window was off-screen or occluded while recording; re-record |
 | Subtitles clipped or covering controls | adjust `crop` or shorten the narration |
 | `C301` static cards cover too much | shorten the cards or record more of the feature; preflight fails on the plan before anything is rendered |
-| Gate hard failure | open `report.json`, fix the material per the highest-severity item; never touch thresholds |
+| `HARD FAIL <code>` | open `report.json`, fix the material per the gate-code table above; never touch thresholds |
 | `missing visual review` | look at `review/sheet_NN.png` and the frames, complete `review/critic.draft.json`, save it as `visual-critic.json` |
 | `… was edited after rendering` | `episode.json`, `timeline.json`, a take or the generated note changed since the render; re-render |
 | `quality report is not bound to this artifact` / `quality report profile is …` | the artifact was replaced after its gate, or the report comes from another profile; re-render. `render.py gate` writes a report without the episode, timeline and note bindings, so re-gating an existing build cannot fix this |
 | `decode integrity: whole-file decode is not clean` | `verify_delivery.py` hit a decode error in the artifact (`M104` in the gate); it is damaged — restore the gated file or re-render |
-| Final duration mismatch | re-render from scratch; do not trim the artifact by hand |
+| `final duration …s != expected …s` | the assembled artifact is not as long as the plan; re-render from scratch, and do not trim the artifact by hand |
 | Portrait need | this pipeline is 16:9 landscape by design; use a portrait-dedicated recipe instead of hard-cropping |

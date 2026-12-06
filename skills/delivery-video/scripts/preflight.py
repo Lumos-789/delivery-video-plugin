@@ -53,7 +53,7 @@ def main() -> int:
         report.errors.append(
             f"build directory {build_path.name!r} is rejected by preflight "
             "(render.py itself accepts any directory name); "
-            "use screen_demo or screen_demo-<slug>"
+            "use screen_demo or screen_demo-<slug> (ASCII letters, digits, _ and -)"
         )
     for note in report.notes:
         print(f"OK {note}")

@@ -3,12 +3,14 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.dont_write_bytecode = True
 
@@ -208,6 +210,89 @@ class RenderedOutputTests(unittest.TestCase):
         self.assertIn(f"  - {message}", output)
         self.assertNotIn("Traceback", output)
         self.assertNotIn("RENDERED", output)
+
+    def assert_clean_fail(self, code: int, output: str) -> str:
+        self.assertEqual(code, 1, output)
+        self.assertNotIn("Traceback", output)
+        fails = [line for line in output.splitlines() if line.startswith("FAIL: ")]
+        self.assertEqual(len(fails), 1, output)
+        self.assertIn("Permission denied", fails[0])
+        return fails[0]
+
+    @unittest.skipIf(getattr(os, "geteuid", lambda: -1)() == 0,
+                     "root writes into read-only directories")
+    def test_a_directory_render_cannot_write_into_is_a_fail_line_not_a_traceback(self):
+        readonly = self.copy("screen_demo-readonly-gate")
+        gate = readonly / "quality_gate"
+        report = (gate / "report.json").read_bytes()
+        gate.chmod(0o555)
+        try:
+            code, output = e2e.run(str(SCRIPTS / "render.py"), "gate", "--video",
+                                   str(readonly / "screen_demo.mp4"), "--work", str(gate))
+            self.assertEqual(output.strip(), self.assert_clean_fail(code, output))
+
+            code, output = e2e.run(str(SCRIPTS / "render.py"), "render", str(readonly))
+            self.assert_clean_fail(code, output)
+            self.assertEqual((gate / "report.json").read_bytes(), report)
+        finally:
+            gate.chmod(0o755)
+
+        fresh = self.copy("screen_demo-readonly-root")
+        for folder in ("clips", "review", "quality_gate"):
+            shutil.rmtree(fresh / folder)
+        for stale in ("screen_demo.mp4", "timeline.json", "cover.png", "delivery.generated.md"):
+            (fresh / stale).unlink()
+        fresh.chmod(0o555)
+        try:
+            code, output = e2e.run(str(SCRIPTS / "render.py"), "render", str(fresh))
+        finally:
+            fresh.chmod(0o755)
+        self.assert_clean_fail(code, output)
+        self.assertNotIn("RENDERED", output)
+        self.assertFalse((fresh / "clips").exists())
+
+    def test_the_cover_is_the_frame_at_two_seconds(self):
+        reference = self.root / "cover-at-2s.png"
+        e2e.ffmpeg("-nostdin", "-y", "-v", "error", "-ss", "2",
+                   "-i", str(self.build / "screen_demo.mp4"), "-frames:v", "1", str(reference))
+        self.assertEqual((self.build / "cover.png").read_bytes(), reference.read_bytes())
+
+    def test_a_video_of_two_seconds_or_less_still_gets_its_cover(self):
+        build = self.copy("screen_demo-tiny")
+        episode = e2e.delivery_episode()
+        episode["segments"] = episode["segments"][:1]
+        episode["segments"][0].update(start=1.0, end=2.0)
+        e2e.seed_narration(build, episode["segments"][0], seconds=1.0)
+        e2e.write_episode(build, episode)
+
+        code, output = e2e.run(str(SCRIPTS / "render.py"), "render", str(build))
+
+        self.assertEqual(code, 0, output)
+        self.assertRegex(output, r"COMPLETE .*duration=1\.\d+s gate=pass")
+        # the copied build still holds the cover of the 5.2s video rendered in setUpClass
+        final = build / "screen_demo.mp4"
+        near_end = self.root / "cover-near-the-end.png"
+        e2e.ffmpeg("-nostdin", "-y", "-v", "error",
+                   "-ss", f"{render.duration(final) - 0.1:.3f}", "-i", str(final),
+                   "-frames:v", "1", str(near_end))
+        from PIL import Image
+        with Image.open(build / "cover.png") as cover:
+            self.assertEqual(cover.size, (render.W, render.H))
+            cover.load()
+        self.assertEqual((build / "cover.png").read_bytes(), near_end.read_bytes())
+
+    def test_a_cover_ffmpeg_does_not_write_fails_the_render(self):
+        build = self.copy("screen_demo-no-cover")
+        short = self.root / "short.mp4"
+        e2e.ffmpeg("-nostdin", "-y", "-v", "error", "-i", str(build / "screen_demo.mp4"),
+                   "-t", "1.4", "-an", "-c:v", "copy", str(short))
+        self.assertTrue((build / "cover.png").is_file())
+
+        with mock.patch.object(render, "duration", return_value=2.0):
+            with self.assertRaisesRegex(render.RenderError, "no cover frame"):
+                render.write_cover(build, short)
+
+        self.assertFalse((build / "cover.png").exists())
 
 
 if __name__ == "__main__":

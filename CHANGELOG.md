@@ -33,19 +33,64 @@ Behavior changes to know before upgrading:
   cases passed" over one case. The feedback example and the feedback block in
   `SKILL.md` played at about 2.5x and 1.6x. Every shot range now matches its
   narration length.
+- `cover.png` is written for a video of 2 seconds or shorter as well. `render.py`
+  took the frame at 2s; ffmpeg writes nothing when that seek lands past the last
+  frame and still exits 0, so a 1.6-second artifact was reported `gate=pass
+  score=100` with no cover, or with the cover of the previous, longer render. Such
+  a video now contributes its frame from 0.1s before its end, the old cover is
+  removed before the new one is taken, and a render whose cover frame cannot be
+  extracted fails instead of succeeding.
+- A directory `render.py` cannot write into is a `FAIL:` line on every path. With a
+  read-only `quality_gate/`, `render.py gate` and `render.py render` both ended in
+  a traceback — the render after the whole video had been rendered — and a
+  never-rendered build on a read-only root ended in one at `clips/`. 1.4.0 had
+  promised the `FAIL:` line for the narration cache and the gate report directory
+  only.
+- The `T304` message and the gate-code table no longer suggest raising the playback
+  speed. A narrated shot stays on screen exactly as long as its narration, so a
+  wider range played faster brings in more of the same still page: reproduced here,
+  the failures came back identical at 1.5x. `SKILL.md` and the references now state
+  the rule (2 seconds of unchanged picture fail `T301`, and a still result page
+  counts) and the three ways out. Two of their details are measured, not assumed:
+  a mouse cursor, a spinner or a highlight moving over the page does not save it —
+  what counts is the page itself changing — and keeping the still shot under 2
+  seconds only holds while still frames stay under a fifth of the footage.
+- The npm package no longer ships `__pycache__`. `files` listed the whole `scripts/`
+  directory, which npm packs regardless of `.gitignore`, so six stale `.pyc` files
+  went out with it; it now lists `skills/delivery-video/scripts/*.py`.
+- `npm test` names a missing dependency and exits non-zero. On an interpreter
+  without `edge-tts` it reported `OK (skipped=75)` and exited 0. It now checks for
+  `ffmpeg`/`ffprobe` and the `edge-tts` and `Pillow` packages first, and runs
+  Python with `-B` so the tests no longer write bytecode into the checkout. Running
+  `unittest` directly still skips.
+- Text that did not match the code. Cards may cover a quarter of the video, or up
+  to 8 seconds in a video shorter than 32 seconds but never more than the real
+  footage — the quarter rule does not bite in a short video. The README's
+  side-effect section says what a render overwrites and deletes, and its output
+  list names `cover.png`. `render.py --help` names `--timeline`. The
+  common-failure table quotes the real messages. The visual review has to cover
+  the first and the last second, not only the last. The `examples/` template is
+  placed in the plugin root. The plan's two `footage` figures are told apart.
+  Preflight's missing-ffmpeg error carries the install step, and its rejected-name
+  error the allowed slug characters. Both READMEs gain the ZCode install, upgrade
+  and uninstall commands.
 
 ### Tests
 
-- Tests grew from 172 to 208. New files: `test_gate_real` (a truncated, a
+- Tests grew from 172 to 214. New files: `test_gate_real` (a truncated, a
   too-quiet and a silent-tail file against real ffmpeg), `test_evidence_rules`
   (evidence sha256, evidence duration and the interval against the real take, in
   preflight and in verify), `test_render_output` (subtitle clock, normalized
   loudness, final-duration check, stale review frames, the chip row after a
-  render), `test_chip_row` and `test_examples` (the shipped recipes at three
-  narration tempos, offline). `test_gate` gains the `M104`, `L101` and `E301`
-  stubs; `test_episode` and `test_feedback_binding` gain the case limit and the
-  two re-render hints. Each new assertion was checked against a mutant of the
-  code it guards.
+  render, the three read-only directories, the cover of a short video and of a
+  normal one, a cover ffmpeg does not write), `test_chip_row` and `test_examples`
+  (the shipped recipes at three narration tempos, offline). `test_gate` gains the
+  `M104`, `L101` and `E301` stubs and the exact `T304` message; `test_episode` and
+  `test_feedback_binding` gain the case limit and the two re-render hints;
+  `test_preflight` gains the missing-tool and slug-character cases;
+  `test_render` gains the `--help` line; `test_plugin.mjs` gains the payload
+  check. `tests/check_deps.py` is the dependency check `npm test` runs first.
+  Each new assertion was checked against a mutant of the code it guards.
 
 ## 1.4.0
 

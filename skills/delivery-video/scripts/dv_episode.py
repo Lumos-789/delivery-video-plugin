@@ -643,9 +643,10 @@ def validate(build: Path) -> Validation:
     Narration timing needs the narration itself, so dv_plan checks it next."""
     build = build.expanduser().resolve()
     report = Validation()
-    for executable in ("ffmpeg", "ffprobe"):
-        if shutil.which(executable) is None:
-            report.errors.append(f"{executable} is not on PATH")
+    missing = [name for name in ("ffmpeg", "ffprobe") if shutil.which(name) is None]
+    for executable in missing:
+        report.errors.append(f"{executable} is not on PATH; install ffmpeg and make sure "
+                             "both binaries are on PATH")
     for check in (check_edge_tts_version, check_pillow, font_path):
         try:
             check()
@@ -654,7 +655,7 @@ def validate(build: Path) -> Validation:
     if not build.is_dir():
         report.errors.append(f"missing build directory: {build}")
         return report
-    if any(error.endswith("is not on PATH") for error in report.errors):
+    if missing:
         return report
     try:
         report.episode = load_episode(build / "episode.json")

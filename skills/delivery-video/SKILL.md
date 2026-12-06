@@ -54,7 +54,7 @@ Confirm from the request and the target project:
 
 When missing information would materially change the shots or wording, ask once; otherwise use conservative defaults: internal delivery, 60–120s, narration in the user's language, real test environment, landscape 1920x1080.
 
-When the feature already has acceptance cases (a test-case list, a ticket checklist, a set of regression scenarios), it is recommended to write them down before recording — one row per case: case id, what it proves, entry, precondition/test data, and the expected observable result. Keep the list in the target project, beside the build directory (`cases.md`, template `examples/cases.example.md`) or in `delivery.md`. Project-specific notes stay with that project; the plugin package itself stays self-contained. This is guidance, not a gate: a single happy-path demo can skip it, but once the video covers two or more distinct flows the list is what keeps takes, narration and the final claims aligned. Do not invent cases to fill the list; use the project's real acceptance items or the user's own list.
+When the feature already has acceptance cases (a test-case list, a ticket checklist, a set of regression scenarios), it is recommended to write them down before recording — one row per case: case id, what it proves, entry, precondition/test data, and the expected observable result. Keep the list in the target project, beside the build directory (`cases.md`, template `examples/cases.example.md` in the plugin root, beside `skills/`) or in `delivery.md`. Project-specific notes stay with that project; the plugin package itself stays self-contained. This is guidance, not a gate: a single happy-path demo can skip it, but once the video covers two or more distinct flows the list is what keeps takes, narration and the final claims aligned. Do not invent cases to fill the list; use the project's real acceptance items or the user's own list.
 
 ### 2. Verify first, record second
 
@@ -89,7 +89,8 @@ Use the recording tool you have — see [references/recording.md](references/rec
 - Dedicated test accounts and data; crop unrelated customer info, contacts, debug panels.
 - Record at 1920x1080 or larger: preflight calls out any take that would be upscaled to the canvas.
 - Keep takes out of the renderer's own files: never named `screen_demo.mp4`, never inside `tts/`, `review/`, `clips/` or `quality_gate/`. Preflight rejects such a take — the renderer would overwrite it.
-- If a take shows a long frozen frame, a blank screen, or captured notifications/privacy content — delete it and re-record. Fix the material, not the threshold.
+- Two seconds of unchanged picture fail the gate (`T301`), and a result page held still under its narration counts as unchanged: a mouse cursor, a spinner or a highlight moving over it does not save it. Record the result while the page itself keeps changing (scrolled, or with a large part of it moving); otherwise keep the still shot under 2 seconds on screen and still frames under a fifth of the footage (`T304`), or close on a card instead. Preflight cannot see a still page — the gate fails it after the whole render.
+- A take with a blank screen or captured notifications/privacy content is deleted and re-recorded. Fix the material, not the threshold.
 
 For multi-case deliveries, run and record one case at a time: a case starts from a known state and owns its takes (for example `F-01-entry.mp4`, `F-02-result.mp4`), so footage, case id and narration point at the same run. Reset or prepare test data between cases instead of inheriting the previous case's result state, unless the cases genuinely share one continuous flow. Re-record a bad take in full; never splice half of one run with another to make a case look complete. Keep takes and the case list inside the target project's own media/build location, not inside the skill or plugin directory.
 
@@ -97,7 +98,7 @@ Track the outcome per case while recording: PASS, FAIL or OBS, plus the take or 
 
 ### 5. Assemble episode.json and preflight it
 
-Build directory: `build/screen_demo-<slug>/`. Full field reference: [references/episode-and-review.md](references/episode-and-review.md). Minimal shape:
+Build directory: `build/screen_demo-<slug>/` — the slug is ASCII letters, digits, `_` and `-`; preflight rejects any other name. Full field reference: [references/episode-and-review.md](references/episode-and-review.md). Minimal shape:
 
 ```json
 {
@@ -122,7 +123,9 @@ The chip row (case, label) sits top-left by default, each chip on its own backin
 
 Each shot is timed to its narration: speed = footage seconds ÷ narration seconds. Speed is hard-checked, never clamped: outside 0.3x–3x both preflight and render fail instead of adjusting the speed, and name the lengths that keep the segment near real time — split the segment or cut information, never force it. Playback noticeably away from real time (outside 0.7x–1.5x) is called out and disclosed in the generated note.
 
-A `kind: "card"` segment is made by the renderer and carries no `shot`, `start`, `end` or `source`. It shows `title` in large type; with `text` it is narrated and lasts as long as the narration, without `text` it lasts `duration` (1–8s, default 2.5s). Cards open the video, close it on the result, or separate sections; they frame the result and never stand in for the feature. The gate fails (`C301`) when cards exceed a quarter of the video — or 8 seconds in a short video — and whenever the cards run longer than the real footage; preflight predicts this from the plan. The last segment still has to end on a result.
+Playing a range faster never removes a still page from the video. A narrated shot stays on screen exactly as long as its narration, so a wider range at a higher speed brings in more of the same page and the frozen share stays where it was: cut the still range, or use one of the three ways out in step 4.
+
+A `kind: "card"` segment is made by the renderer and carries no `shot`, `start`, `end` or `source`. It shows `title` in large type; with `text` it is narrated and lasts as long as the narration, without `text` it lasts `duration` (1–8s, default 2.5s). Cards open the video, close it on the result, or separate sections; they frame the result and never stand in for the feature. A closing card is also the way to end on a result that has no moving picture: the gate leaves a card's interval out of its freeze and silence scans. Cards may cover a quarter of the video. In a video shorter than 32 seconds — where a quarter is less than 8 seconds — they may take up to 8 seconds instead, but never more than the real footage: 6 seconds of cards in a 20-second video and 5 in a 10-second one are fine, 8.1 seconds in a 31-second video are not. The gate fails (`C301`) beyond that, and preflight predicts it from the plan. The last segment still has to end on a result.
 
 When several acceptance cases share one video, give every segment the `case` id of the run it came from and keep the case order the same as the execution order. The field stays optional; it becomes the on-screen chip and makes it easy to confirm that each case has its own result segment.
 
@@ -150,7 +153,7 @@ Editing a narration line needs no cache cleanup: narration is cached by content 
 
 Look at what was rendered before claiming anything: `review/sheet_NN.png` shows one row per segment — first, middle and last frame with its in-video range and playback speed; open the full-resolution `review/frames/<id>-start|mid|end.png` whenever a tile raises a question. Check that subtitles are readable and inside the safe area, interface text is legible, the screen matches each spoken claim, and the ending is a result state.
 
-Record the review: fill in `review/critic.draft.json` (score the dimensions, note observations and limitations, set `status`, name the `reviewer`), keep only the frames actually looked at, and save it as `visual-critic.json`. `verify_delivery.py` requires that record and checks it mechanically — bound to this artifact, a reviewer named, every dimension scored 0.8 or higher, every segment covered, the last second reviewed, and every frame path it lists still on disk.
+Record the review: fill in `review/critic.draft.json` (score the dimensions, note observations and limitations, set `status`, name the `reviewer`), keep only the frames actually looked at, and save it as `visual-critic.json`. `verify_delivery.py` requires that record and checks it mechanically — bound to this artifact, a reviewer named, every dimension scored 0.8 or higher, every segment covered, the first and the last second each reviewed, and every frame path it lists still on disk.
 
 ```bash
 python3 <skill>/scripts/verify_delivery.py build/screen_demo-<slug>
