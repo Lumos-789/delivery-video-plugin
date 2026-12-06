@@ -231,6 +231,43 @@ class FeedbackReportBindingTests(unittest.TestCase):
                 self.assertIn("DELIVERY=FAIL", output)
                 self.assertNotIn("Traceback", output)
 
+    @staticmethod
+    def write_with_a_lone_surrogate(path: Path, edit) -> None:
+        """Write JSON the way a lone surrogate reaches a file: as a `\\ud800` escape."""
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        edit(payload)
+        path.write_text(json.dumps(payload, ensure_ascii=True), encoding="utf-8")
+
+    def test_a_lone_surrogate_in_the_feedback_report_is_an_edit_not_a_traceback(self):
+        build = self.copy_build("lone-surrogate-feedback")
+        self.write_with_a_lone_surrogate(
+            build / "feedback.json",
+            lambda payload: payload["issue"].__setitem__("title", "仍是\ud800旧总额"),
+        )
+
+        code, output = self.run_verify(build)
+
+        self.assertEqual(code, 1, output)
+        self.assertIn("FAIL: feedback report content was edited after rendering", output)
+        self.assertIn("feedback.json sha256 mismatch", output)
+        self.assertIn("DELIVERY=FAIL", output)
+        self.assertNotIn("Traceback", output)
+
+    def test_a_lone_surrogate_elsewhere_in_the_episode_is_an_edit_not_a_traceback(self):
+        build = self.copy_build("lone-surrogate-episode")
+        self.write_with_a_lone_surrogate(
+            build / "episode.json",
+            lambda episode: episode["issue"].__setitem__("title", "仍是\ud800旧总额"),
+        )
+
+        code, output = self.run_verify(build)
+
+        self.assertEqual(code, 1, output)
+        self.assertIn("FAIL: episode.json was edited after rendering (sha256 mismatch); re-render",
+                      output)
+        self.assertIn("DELIVERY=FAIL", output)
+        self.assertNotIn("Traceback", output)
+
     def test_an_artifact_replaced_after_rendering_is_told_to_re_render(self):
         build = self.copy_build("replaced-artifact")
         video = build / "screen_demo.mp4"

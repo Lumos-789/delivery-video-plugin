@@ -1,3 +1,5 @@
+import hashlib
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -120,6 +122,27 @@ class ContentHashTests(unittest.TestCase):
             dv_core.content_sha256(a),
             dv_core.content_sha256({"kind": "feedback", "issue": {"title": "x", "actual": "z"}}),
         )
+
+    def test_a_lone_surrogate_is_hashed_instead_of_raised(self):
+        """A `\\ud800` escape in a JSON file decodes to a lone surrogate; strict UTF-8
+        raises on it, which turned verify's edit report into a traceback."""
+        lone = dv_core.content_sha256({"shot": "take\ud800.mp4"})
+
+        self.assertRegex(lone, r"^[0-9a-f]{64}$")
+        # What a lossy or escaped encoding would have turned the surrogate into.
+        for other in ({"shot": "take.mp4"}, {"shot": "take?.mp4"}, {"shot": "take\\ud800.mp4"},
+                      {"shot": "take&#55296;.mp4"}, {"shot": "take\ud801.mp4"},
+                      {"shot": "take\U0001F600.mp4"}):
+            self.assertNotEqual(lone, dv_core.content_sha256(other), other)
+
+    def test_payloads_without_lone_surrogates_keep_their_bytes(self):
+        """Bindings in existing gate reports and the narration cache keys stay valid."""
+        payload = {"label": "回读", "text": "保存成功 😀 e\u0301", "voice": "zh-CN-YunxiNeural",
+                   "n": 1.5, "list": [None, True]}
+        canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+        self.assertEqual(dv_core.content_sha256(payload),
+                         hashlib.sha256(canonical.encode("utf-8")).hexdigest())
 
 
 if __name__ == "__main__":

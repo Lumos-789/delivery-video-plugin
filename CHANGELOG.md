@@ -83,19 +83,32 @@ Behavior changes to know before upgrading:
   with a bare `ImportError`: the dependency check reads the package metadata only.
   A `feedback.json` whose `artifact` or `gate` block is not an object, or whose
   `segments` is not an array, crashed `verify_delivery.py`. A `shot` holding a NUL
-  byte or a lone surrogate crashed at the path call, in the validator and again in
-  `verify_delivery.py`. Each case now takes the line that already covers it:
+  byte or a lone surrogate crashed at the path call in the validator. In
+  `verify_delivery.py` the NUL crashed at the path call and the lone surrogate one
+  step earlier: the whole `episode.json` is hashed for its binding first, and strict
+  UTF-8 cannot encode a lone surrogate, so the shot check was never reached. The
+  content hash now takes a lone surrogate; every payload without one keeps its bytes
+  and its hash, so existing gate-report bindings and narration cache keys stay valid.
+  Each case now takes the line that already covers it:
   `evidence kind … is not a browser recording`; `narration synthesis failed for
   <id>`, followed by `pip install --force-reinstall` when the cause is an import
   error; `feedback report is not bound to this artifact`, `feedback report gate
   status is not 'pass'` or `feedback report has no 'actual' segment`; and `shot
   must be a relative path`. That last line now rejects a `shot` with any control
   character up front; only a NUL used to crash, and the rest went on to `missing or
-  empty recording`.
+  empty recording`. In `verify_delivery.py` a lone surrogate left anywhere else in
+  `episode.json` or `feedback.json` is the usual sha256-mismatch line now. The same
+  hash names the narration cache, so a narration text holding a lone surrogate no
+  longer stops preflight and `render.py` with a traceback at the cache key: edge-tts
+  refuses the text before it connects, and the line is `narration synthesis failed
+  for <id>`. Not covered: a FAIL line that itself has to carry a lone surrogate still
+  cannot be printed and ends in a traceback — a segment `id` that holds one in
+  `verify_delivery.py`, or such a voice in preflight, where the edge-tts message
+  repeats it.
 
 ### Tests
 
-- Tests grew from 172 to 223. New files: `test_gate_real` (a truncated, a
+- Tests grew from 172 to 228. New files: `test_gate_real` (a truncated, a
   too-quiet and a silent-tail file against real ffmpeg), `test_evidence_rules`
   (evidence sha256, evidence duration and the interval against the real take, in
   preflight and in verify), `test_render_output` (subtitle clock, normalized
@@ -110,10 +123,13 @@ Behavior changes to know before upgrading:
   check. `tests/check_deps.py` is the dependency check `npm test` runs first.
   The malformed-input cases are covered where they land: `test_evidence_rules`
   (a non-string evidence `kind` in preflight, in render and in the evidence check
-  verify reuses), `test_e2e` (the same `kind` and a `shot` with a NUL byte at the
-  `verify_delivery.py` entry), `test_episode` (the characters a `shot` may not
-  hold), `test_feedback_binding` (wrongly typed `artifact`, `gate` and `segments`
-  blocks in `feedback.json`), `test_preflight` (an installed `edge-tts` that does
+  verify reuses), `test_e2e` (the same `kind` and a `shot` with a NUL byte or a lone
+  surrogate at the `verify_delivery.py` entry), `test_episode` (the characters a
+  `shot` may not hold), `test_core` (the content hash of a lone surrogate, and its
+  unchanged bytes without one), `test_feedback_binding` (wrongly typed `artifact`,
+  `gate` and `segments` blocks in `feedback.json`, and a lone surrogate in
+  `feedback.json` or elsewhere in `episode.json` at the verify entry),
+  `test_preflight` (an installed `edge-tts` that does
   not import, at both entry points) and `test_tts` (the same at the synthesis
   call). Each new assertion was checked against a mutant of the code it guards.
 

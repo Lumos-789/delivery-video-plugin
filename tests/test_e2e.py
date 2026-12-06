@@ -328,10 +328,10 @@ class OfflineRenderTests(unittest.TestCase):
         self.assertIn("FAIL:", output)
         self.assertNotIn("Traceback", output)
 
-    def edit_json(self, path: Path, change) -> None:
+    def edit_json(self, path: Path, change, ensure_ascii: bool = False) -> None:
         data = json.loads(path.read_text(encoding="utf-8"))
         change(data)
-        path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+        path.write_text(json.dumps(data, ensure_ascii=ensure_ascii, indent=1), encoding="utf-8")
 
     def report(self, build: Path) -> dict:
         return json.loads((build / "quality_gate" / "report.json").read_text(encoding="utf-8"))
@@ -722,6 +722,25 @@ class OfflineRenderTests(unittest.TestCase):
         self.assertIn("FAIL: 01-open: shot must be a relative path", output)
         self.assertIn("DELIVERY=FAIL", output)
         self.assertNotIn("Traceback", output)
+
+    def test_verify_rejects_a_shot_path_with_a_lone_surrogate_as_a_fail_line(self):
+        """A `\\ud800` escape used to raise in the hash of the whole episode, one step
+        before verify reached the shot check."""
+        for index, shot in enumerate(("take\ud800.mp4", "take\udfff.mp4")):
+            with self.subTest(shot=ascii(shot)):
+                build = self.copy(f"screen_demo-surrogate-shot-{index}")
+                self.complete_review(build)
+                self.edit_json(build / "episode.json", lambda episode: episode["segments"][0].__setitem__(
+                    "shot", shot), ensure_ascii=True)
+
+                code, output = self.verify(build)
+
+                self.assertEqual(code, 1, output)
+                self.assertIn("FAIL: episode.json was edited after rendering (sha256 mismatch); "
+                              "re-render", output)
+                self.assertIn("FAIL: 01-open: shot must be a relative path", output)
+                self.assertIn("DELIVERY=FAIL", output)
+                self.assertNotIn("Traceback", output)
 
     def test_verify_rechecks_take_evidence_with_the_render_rules(self):
         build = self.copy("screen_demo-demo-stage")

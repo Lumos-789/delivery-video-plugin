@@ -20,7 +20,7 @@
 | `segments[].case` | no | acceptance-case chip in the chip row, e.g. `D-02`; recommended when the video covers 2+ cases. A few characters, at most about 24 character widths like the label (a Latin letter counts about half) |
 | `segments[].phase` | for feedback | `context`, `repro`, `actual`, `expected` or `impact`; becomes the second chip |
 | `segments[].label` | shots | short label chip, at most about 24 character widths (a Latin letter counts about half); optional on cards |
-| `segments[].shot` | shots | recording file relative to the build directory. It must stay inside it and out of the renderer's own files (`screen_demo.mp4`, `tts/`, `review/`, `clips/`, `quality_gate/`); this is judged by where the file really lives, so `CLIPS/x.mp4` and a symlink into `clips/` count as `clips/`. A path containing a control character is rejected like an empty one (`shot must be a relative path`) |
+| `segments[].shot` | shots | recording file relative to the build directory. It must stay inside it and out of the renderer's own files (`screen_demo.mp4`, `tts/`, `review/`, `clips/`, `quality_gate/`); this is judged by where the file really lives, so `CLIPS/x.mp4` and a symlink into `clips/` count as `clips/`. A path containing a control character or a lone surrogate (a `\ud800` escape) is rejected like an empty one (`shot must be a relative path`) |
 | `segments[].start` | shots | range start in the source, seconds |
 | `segments[].end` | shots | range end; must exceed `start` and not run past the take |
 | `segments[].source` | shots | `browser` requires `<shot-stem>.evidence.json`; `demo-stage` requires headless-stage evidence; window recordings may say `window` or omit |

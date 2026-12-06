@@ -200,10 +200,12 @@ def sha256(path: Path) -> str:
 
 
 def content_sha256(payload: object) -> str:
-    """Hash a JSON payload independent of key order and whitespace."""
+    """Hash a JSON payload independent of key order and whitespace. A lone surrogate
+    (a `\\ud800` escape in the JSON) is hashed, not raised on: raising here turned
+    `verify_delivery.py`'s FAIL line into a traceback."""
     canonical = json.dumps(
         payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
-    ).encode("utf-8")
+    ).encode("utf-8", "surrogatepass")
     return hashlib.sha256(canonical).hexdigest()
 
 
