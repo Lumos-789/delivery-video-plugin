@@ -207,6 +207,30 @@ class FeedbackReportBindingTests(unittest.TestCase):
         self.assertIn("feedback markdown was edited after rendering", output)
         self.assertIn("feedback.generated.md sha256 mismatch", output)
 
+    def test_a_feedback_report_with_a_wrongly_typed_block_fails_without_a_traceback(self):
+        cases = (
+            ("artifact", ["screen_demo.mp4"],
+             "feedback report is not bound to this artifact (sha256 mismatch)"),
+            ("artifact", "screen_demo.mp4",
+             "feedback report is not bound to this artifact (sha256 mismatch)"),
+            ("gate", ["pass"], "feedback report gate status is not 'pass'"),
+            ("segments", 5, "feedback report has no 'actual' segment"),
+        )
+        for index, (key, value, message) in enumerate(cases):
+            with self.subTest(key=key, value=value):
+                build = self.copy_build(f"malformed-{index}")
+                path = build / "feedback.json"
+                payload = json.loads(path.read_text(encoding="utf-8"))
+                payload[key] = value
+                path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+                code, output = self.run_verify(build)
+
+                self.assertEqual(code, 1, output)
+                self.assertIn(f"FAIL: {message}", output)
+                self.assertIn("DELIVERY=FAIL", output)
+                self.assertNotIn("Traceback", output)
+
     def test_an_artifact_replaced_after_rendering_is_told_to_re_render(self):
         build = self.copy_build("replaced-artifact")
         video = build / "screen_demo.mp4"

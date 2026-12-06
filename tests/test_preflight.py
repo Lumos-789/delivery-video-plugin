@@ -207,6 +207,32 @@ class PreflightBuildTests(unittest.TestCase):
         self.assertIn("PREFLIGHT=FAIL issues=1", output)
         self.assertNotIn("Traceback", output)
 
+    def test_an_edge_tts_that_cannot_be_imported_is_a_clean_fail(self):
+        build = self.make_build("screen_demo-tts-import")
+        stub = self.root / "broken-edge-tts"
+        stub.mkdir()
+        (stub / "edge_tts.py").write_text(
+            'raise ImportError("simulated: edge-tts cannot be imported")\n', encoding="utf-8")
+        env = dict(os.environ, PYTHONPATH=os.pathsep.join(
+            [str(stub)] + ([os.environ["PYTHONPATH"]] if os.environ.get("PYTHONPATH") else [])))
+
+        for command in (["preflight.py", str(build)], ["render.py", "render", str(build)]):
+            with self.subTest(entry=command[0]):
+                result = subprocess.run(
+                    [sys.executable, "-B", str(SCRIPTS / command[0]), *command[1:]],
+                    capture_output=True, text=True, encoding="utf-8", errors="replace",
+                    env=env, stdin=subprocess.DEVNULL)
+                output = result.stdout + result.stderr
+
+                self.assertEqual(result.returncode, 1, output)
+                self.assertIn("FAIL: narration synthesis failed for s1: ImportError: "
+                              "simulated: edge-tts cannot be imported", output)
+                self.assertIn("reinstall it: pip install --force-reinstall "
+                              '"edge-tts>=7.3.1"', output)
+                self.assertNotIn("Traceback", output)
+                self.assertNotIn("RENDERED", output)
+                self.assertFalse((build / "tts").exists())
+
     def test_a_take_the_render_would_write_over_is_refused_before_narration(self):
         build = self.make_build("screen_demo-take-under-outputs")
         for suffix in (".mp4", ".evidence.json"):

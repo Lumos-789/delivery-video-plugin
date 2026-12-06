@@ -189,6 +189,23 @@ class TakePlacementTests(unittest.TestCase):
         self.assertTrue(any("rate must look like" in error for error in errors), errors)
 
 
+class ShotPathTests(unittest.TestCase):
+    def errors(self, shot: str) -> list[str]:
+        return errors_for(Path("."), {"voice": "v", "segments": [
+            {"id": "s1", "label": "l", "text": "旁白", "shot": shot, "start": 0, "end": 1}]})
+
+    def test_a_shot_with_a_control_character_or_a_lone_surrogate_is_not_a_path(self):
+        for shot in ("take\x00.mp4", "take\n.mp4", "take\t.mp4", "take\x7f.mp4", "take\x85.mp4",
+                     "take\ud800.mp4"):
+            with self.subTest(shot=ascii(shot)):
+                self.assertEqual(self.errors(shot), ["s1: shot must be a relative path"])
+
+    def test_an_ordinary_shot_path_goes_on_to_the_take_check(self):
+        errors = self.errors("t.mp4")
+        self.assertTrue(len(errors) == 1 and errors[0].startswith("s1: missing or empty recording ")
+                        and errors[0].endswith("/t.mp4"), errors)
+
+
 class FieldTypeTests(unittest.TestCase):
     def errors(self, segment: dict, **episode) -> list[str]:
         return errors_for(Path("."), dict(episode, voice="v", segments=[segment]))

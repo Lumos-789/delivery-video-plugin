@@ -20,7 +20,7 @@
 | `segments[].case` | no | acceptance-case chip in the chip row, e.g. `D-02`; recommended when the video covers 2+ cases. A few characters, at most about 24 character widths like the label (a Latin letter counts about half) |
 | `segments[].phase` | for feedback | `context`, `repro`, `actual`, `expected` or `impact`; becomes the second chip |
 | `segments[].label` | shots | short label chip, at most about 24 character widths (a Latin letter counts about half); optional on cards |
-| `segments[].shot` | shots | recording file relative to the build directory. It must stay inside it and out of the renderer's own files (`screen_demo.mp4`, `tts/`, `review/`, `clips/`, `quality_gate/`); this is judged by where the file really lives, so `CLIPS/x.mp4` and a symlink into `clips/` count as `clips/` |
+| `segments[].shot` | shots | recording file relative to the build directory. It must stay inside it and out of the renderer's own files (`screen_demo.mp4`, `tts/`, `review/`, `clips/`, `quality_gate/`); this is judged by where the file really lives, so `CLIPS/x.mp4` and a symlink into `clips/` count as `clips/`. A path containing a control character is rejected like an empty one (`shot must be a relative path`) |
 | `segments[].start` | shots | range start in the source, seconds |
 | `segments[].end` | shots | range end; must exceed `start` and not run past the take |
 | `segments[].source` | shots | `browser` requires `<shot-stem>.evidence.json`; `demo-stage` requires headless-stage evidence; window recordings may say `window` or omit |
@@ -264,7 +264,7 @@ Awaiting user review — not uploaded / not published.
 | `refusing to render: these outputs would overwrite a take` | the renderer's own last check found a take under a file it is about to write; move the take |
 | `L102` | the loudness measurement itself failed; the message carries the ffmpeg error |
 | `… below the 0.8 pass floor` | the review scored a dimension under 0.8 and still said pass; fix the material or list it under `critical` |
-| `narration synthesis failed for <id>` | the TTS service or the network failed (preflight and render both synthesize); finished segments stay cached, so rerun |
+| `narration synthesis failed for <id>` | the TTS service or the network failed (preflight and render both synthesize); finished segments stay cached, so rerun. When the line ends with a `pip install --force-reinstall` command, the edge-tts package is installed but does not import — its installation is broken; run that command |
 | `corrupt TTS clock cache` | delete the named file; the line is synthesized again |
 | `legacy TTS cache files are ignored` | files from an older version; delete them |
 | `label is too long for the chip row` | a label is a few words — about 24 character widths, a Latin letter about half; move the detail into the narration |

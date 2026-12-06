@@ -19,6 +19,7 @@ from dv_core import (
     LATIN_WIDTH,
     LEAD,
     MAX_LINE,
+    MIN_EDGE_TTS,
     TAIL,
     RenderError,
     check_edge_tts_version,
@@ -68,11 +69,11 @@ def read_clock(clock: Path, text: str) -> list:
 
 async def synthesize(segment_id: str, text: str, voice: str,
                      rate: str) -> tuple[bytes, list]:
-    """Call edge-tts; service and network failures become a clean RenderError."""
+    """Call edge-tts; service, network and import failures become a clean RenderError."""
     check_edge_tts_version()
-    import edge_tts
     words, content = [], bytearray()
     try:
+        import edge_tts
         stream = edge_tts.Communicate(text, voice, rate=rate, boundary="WordBoundary")
         async for chunk in stream.stream():
             if chunk["type"] == "audio":
@@ -82,10 +83,14 @@ async def synthesize(segment_id: str, text: str, voice: str,
                               "start_ms": chunk["offset"] // 10000,
                               "end_ms": (chunk["offset"] + chunk["duration"]) // 10000})
     except Exception as exc:
+        if isinstance(exc, ImportError):
+            minimum = ".".join(str(part) for part in MIN_EDGE_TTS)
+            hint = ("-- edge-tts is installed but cannot be imported; reinstall it: "
+                    f'pip install --force-reinstall "edge-tts>={minimum}"')
+        else:
+            hint = "-- check the network and the voice, then rerun; finished segments stay cached"
         raise RenderError(
-            f"narration synthesis failed for {segment_id}: {type(exc).__name__}: {exc} "
-            "-- check the network and the voice, then rerun; "
-            "finished segments stay cached"
+            f"narration synthesis failed for {segment_id}: {type(exc).__name__}: {exc} {hint}"
         ) from exc
     if not words or not content:
         raise RenderError(

@@ -107,6 +107,45 @@ class EvidenceRuleTests(unittest.TestCase):
 
         self.assertFalse(any("evidence duration" in error for error in errors), errors)
 
+    def render_build(self, build: Path) -> tuple[int, str]:
+        result = subprocess.run(
+            [sys.executable, "-B", str(SCRIPTS / "render.py"), "render", str(build)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            stdin=subprocess.DEVNULL)
+        return result.returncode, result.stdout + result.stderr
+
+    def test_an_evidence_kind_that_is_not_a_string_fails_preflight_and_render(self):
+        build = self.browser_build("screen_demo-browser-kind")
+        self.edit(build / "take.evidence.json",
+                  lambda data: data.__setitem__("kind", ["cdp-screencast"]))
+        problem = "s1: evidence kind ['cdp-screencast'] is not a browser recording"
+
+        code, output = self.preflight(build)
+
+        self.assertEqual(code, 1, output)
+        self.assertIn(f"FAIL: {problem}", output)
+        self.assertIn("PREFLIGHT=FAIL issues=1", output)
+        code, output = self.render_build(build)
+        self.assertEqual(code, 1, output)
+        self.assertIn("FAIL: preflight failed; fix the material, not the thresholds:", output)
+        self.assertIn(f"  - {problem}", output)
+        self.assertNotIn("Traceback", output)
+        self.assertFalse((build / "screen_demo.mp4").exists())
+
+    def test_an_evidence_kind_that_is_not_a_string_fails_verify(self):
+        build = self.browser_build("screen_demo-browser-kind-verify")
+        errors: list[str] = []
+        verify.check_shot_evidence(build.resolve(), errors, [])
+        self.assertEqual(errors, [])
+
+        self.edit(build / "take.evidence.json",
+                  lambda data: data.__setitem__("kind", ["cdp-screencast"]))
+        errors = []
+        verify.check_shot_evidence(build.resolve(), errors, [])
+
+        self.assertEqual(errors,
+                         ["s1: evidence kind ['cdp-screencast'] is not a browser recording"])
+
     def test_demo_stage_evidence_with_another_videos_sha256_fails_preflight(self):
         build = self.demo_stage_build("screen_demo-stage-sha")
         evidence = build / "stage.evidence.json"

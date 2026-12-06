@@ -171,6 +171,18 @@ class SynthTests(unittest.TestCase):
                 self.assertIn("rerun", str(caught.exception))
                 self.assertFalse(self.cached(self.SEGMENT)[0].exists())
 
+    def test_an_edge_tts_that_cannot_be_imported_is_a_clean_failure_with_the_reinstall(self):
+        from unittest import mock
+        with mock.patch.dict(sys.modules, {"edge_tts": None}):
+            with self.assertRaisesRegex(
+                    dv_core.RenderError,
+                    "synthesis failed for s1: ModuleNotFoundError") as caught:
+                self.synth(self.SEGMENT)
+
+        self.assertIn('reinstall it: pip install --force-reinstall "edge-tts>=7.3.1"',
+                      str(caught.exception))
+        self.assertEqual(list(self.build.iterdir()), [])
+
     def test_an_incomplete_cache_pair_is_re_synthesized(self):
         calls = fake_tts.fake_edge_tts(self)
         self.synth(self.SEGMENT)

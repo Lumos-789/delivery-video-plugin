@@ -59,8 +59,8 @@ Behavior changes to know before upgrading:
 - The npm package no longer ships `__pycache__`. `files` listed the whole `scripts/`
   directory, which npm packs regardless of `.gitignore`, so six stale `.pyc` files
   went out with it; it now lists `skills/delivery-video/scripts/*.py`.
-- `npm test` names a missing dependency and exits non-zero. On this machine's
-  Python 3.9, which has no `edge-tts`, it reported `OK (skipped=75)` and exited 0.
+- `npm test` names a missing dependency and exits non-zero. On a Python 3.9
+  interpreter without `edge-tts`, it reported `OK (skipped=75)` and exited 0.
   It now checks for `ffmpeg`/`ffprobe` and the `edge-tts` and `Pillow` packages
   first, and runs Python with `-B` so the tests no longer write bytecode into the
   checkout. Running `unittest` directly still skips.
@@ -75,10 +75,27 @@ Behavior changes to know before upgrading:
   Preflight's missing-ffmpeg error carries the install step, and its rejected-name
   error the allowed slug characters. Both READMEs gain the ZCode install, upgrade
   and uninstall commands.
+- Malformed input and a broken `edge-tts` installation end in a `FAIL:` line
+  instead of a traceback. An evidence file whose `kind` is not a string — an array,
+  for instance — crashed preflight, `render.py` and `verify_delivery.py` on the set
+  lookup. An `edge-tts` package that is installed but does not import, because a
+  dependency is missing or its files are damaged, crashed preflight and `render.py`
+  with a bare `ImportError`: the dependency check reads the package metadata only.
+  A `feedback.json` whose `artifact` or `gate` block is not an object, or whose
+  `segments` is not an array, crashed `verify_delivery.py`. A `shot` holding a NUL
+  byte or a lone surrogate crashed at the path call, in the validator and again in
+  `verify_delivery.py`. Each case now takes the line that already covers it:
+  `evidence kind … is not a browser recording`; `narration synthesis failed for
+  <id>`, followed by `pip install --force-reinstall` when the cause is an import
+  error; `feedback report is not bound to this artifact`, `feedback report gate
+  status is not 'pass'` or `feedback report has no 'actual' segment`; and `shot
+  must be a relative path`. That last line now rejects a `shot` with any control
+  character up front; only a NUL used to crash, and the rest went on to `missing or
+  empty recording`.
 
 ### Tests
 
-- Tests grew from 172 to 214. New files: `test_gate_real` (a truncated, a
+- Tests grew from 172 to 223. New files: `test_gate_real` (a truncated, a
   too-quiet and a silent-tail file against real ffmpeg), `test_evidence_rules`
   (evidence sha256, evidence duration and the interval against the real take, in
   preflight and in verify), `test_render_output` (subtitle clock, normalized
@@ -91,7 +108,14 @@ Behavior changes to know before upgrading:
   `test_preflight` gains the missing-tool and slug-character cases;
   `test_render` gains the `--help` line; `test_plugin.mjs` gains the payload
   check. `tests/check_deps.py` is the dependency check `npm test` runs first.
-  Each new assertion was checked against a mutant of the code it guards.
+  The malformed-input cases are covered where they land: `test_evidence_rules`
+  (a non-string evidence `kind` in preflight, in render and in the evidence check
+  verify reuses), `test_e2e` (the same `kind` and a `shot` with a NUL byte at the
+  `verify_delivery.py` entry), `test_episode` (the characters a `shot` may not
+  hold), `test_feedback_binding` (wrongly typed `artifact`, `gate` and `segments`
+  blocks in `feedback.json`), `test_preflight` (an installed `edge-tts` that does
+  not import, at both entry points) and `test_tts` (the same at the synthesis
+  call). Each new assertion was checked against a mutant of the code it guards.
 
 ## 1.4.0
 

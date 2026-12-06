@@ -7,6 +7,7 @@ import dataclasses
 import json
 import re
 import shutil
+import unicodedata
 from pathlib import Path
 
 from dv_core import (
@@ -202,7 +203,7 @@ def check_browser_evidence(prefix: str, source: Path, declared: bool,
     if evidence is None:
         return None
     kind = evidence.get("kind")
-    if kind not in EVIDENCE_KINDS:
+    if not isinstance(kind, str) or kind not in EVIDENCE_KINDS:
         report.errors.append(f"{prefix}: evidence kind {kind!r} is not a browser recording")
     port = evidence.get("port")
     if port is not None and (not isinstance(port, int) or isinstance(port, bool) or port <= 0):
@@ -304,6 +305,12 @@ def check_evidence_size(prefix: str, evidence: dict | None, width: int, height: 
         report.errors.append(
             f"{prefix}: evidence size {evidence.get('size')!r} != source {width}x{height}"
         )
+
+
+def has_unusable_chars(text: str) -> bool:
+    """Control characters and lone surrogates never belong in a take's path; NUL and
+    surrogates make the path calls raise instead of reporting a missing take."""
+    return any(unicodedata.category(char) in ("Cc", "Cs") for char in text)
 
 
 def speed_error(segment: dict, seconds: float) -> str | None:
@@ -551,7 +558,7 @@ def validate_episode(build: Path, episode: dict, report: Validation) -> Validati
             continue
 
         shot = segment.get("shot")
-        if not isinstance(shot, str) or not shot.strip():
+        if not isinstance(shot, str) or not shot.strip() or has_unusable_chars(shot):
             report.errors.append(f"{segment_id}: shot must be a relative path")
             continue
         shot_path = Path(shot)

@@ -695,6 +695,34 @@ class OfflineRenderTests(unittest.TestCase):
         self.assertEqual(code, 1, output)
         self.assertIn("no delivery note binding", output)
 
+    def test_verify_rejects_an_evidence_file_whose_kind_is_not_a_string_as_a_fail_line(self):
+        build = self.copy("screen_demo-evidence-kind")
+        self.complete_review(build)
+        (build / "take.evidence.json").write_text(json.dumps({"kind": ["cdp-screencast"]}),
+                                                  encoding="utf-8")
+
+        code, output = self.verify(build)
+
+        self.assertEqual(code, 1, output)
+        for segment in ("01-open", "02-readback"):
+            self.assertIn(f"FAIL: {segment}: evidence kind ['cdp-screencast'] is not a browser "
+                          "recording", output)
+        self.assertIn("DELIVERY=FAIL", output)
+        self.assertNotIn("Traceback", output)
+
+    def test_verify_rejects_a_shot_path_with_a_control_character_as_a_fail_line(self):
+        build = self.copy("screen_demo-nul-shot")
+        self.complete_review(build)
+        self.edit_json(build / "episode.json", lambda episode: episode["segments"][0].__setitem__(
+            "shot", "take\x00.mp4"))
+
+        code, output = self.verify(build)
+
+        self.assertEqual(code, 1, output)
+        self.assertIn("FAIL: 01-open: shot must be a relative path", output)
+        self.assertIn("DELIVERY=FAIL", output)
+        self.assertNotIn("Traceback", output)
+
     def test_verify_rechecks_take_evidence_with_the_render_rules(self):
         build = self.copy("screen_demo-demo-stage")
         make_take(build / "take.mp4", size="1280x720")

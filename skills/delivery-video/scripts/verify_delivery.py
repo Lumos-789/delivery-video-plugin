@@ -116,7 +116,8 @@ def check_shot_evidence(build: Path, errors: list[str], warnings: list[str]) -> 
         if segment.get("kind", "shot") == "card":
             continue
         shot_name = segment.get("shot")
-        if not isinstance(shot_name, str) or not shot_name:
+        if not isinstance(shot_name, str) or not shot_name \
+                or dv_episode.has_unusable_chars(shot_name):
             errors.append(f"{prefix}: shot must be a relative path")
             continue
         shot = (build / shot_name).resolve()
@@ -226,13 +227,16 @@ def check_feedback_report(build: Path, digest: str, gate: dict) -> list[str]:
         return [str(exc)]
     if not isinstance(feedback, dict):
         return [f"feedback report must be an object: {feedback_path}"]
-    if (feedback.get("artifact") or {}).get("sha256") != digest:
+    artifact = feedback.get("artifact")
+    if not isinstance(artifact, dict) or artifact.get("sha256") != digest:
         errors.append("feedback report is not bound to this artifact (sha256 mismatch)")
-    if (feedback.get("gate") or {}).get("status") != "pass":
+    gate_block = feedback.get("gate")
+    if not isinstance(gate_block, dict) or gate_block.get("status") != "pass":
         errors.append("feedback report gate status is not 'pass'")
+    segments = feedback.get("segments")
     phases = [
         item.get("phase")
-        for item in (feedback.get("segments") or [])
+        for item in (segments if isinstance(segments, list) else [])
         if isinstance(item, dict)
     ]
     if "actual" not in phases:
