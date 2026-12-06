@@ -1,0 +1,214 @@
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = ROOT / "skills" / "delivery-video" / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import render  # noqa: E402
+import test_e2e as e2e  # noqa: E402
+
+FFMPEG, FFPROBE = e2e.FFMPEG, e2e.FFPROBE
+CHIP_ROW = 34
+BAND = range(e2e.dv_draw.SUBTITLE_Y - 24, e2e.dv_draw.SUBTITLE_Y + 25)
+
+
+def make_page_take(path: Path) -> None:
+    """A flat grey page with light temporal noise: motion for the freeze scan, while
+    the chip row and the subtitle band keep their uniform colours."""
+    e2e.ffmpeg("-f", "lavfi", "-i", "color=c=0x505050:s=1920x1080:r=30:d=12",
+               "-vf", "noise=alls=8:allf=t",
+               "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+               str(path))
+
+
+def frame(build: Path, when: float):
+    from PIL import Image
+    path = build / "probe-frame.png"
+    e2e.ffmpeg("-ss", f"{when:.3f}", "-i", str(build / "screen_demo.mp4"), "-frames:v", "1",
+               str(path))
+    with Image.open(path) as image:
+        extracted = image.convert("RGB")
+    path.unlink()
+    return extracted
+
+
+def near(pixel: tuple, color: tuple, tolerance: int) -> bool:
+    return max(abs(a - b) for a, b in zip(pixel, color)) <= tolerance
+
+
+def span(image, color: tuple, tolerance: int) -> tuple[int, int]:
+    """Leftmost and rightmost chip-row pixel within `tolerance` of `color`."""
+    row = [x for x in range(image.width)
+           if near(image.getpixel((x, CHIP_ROW)), color, tolerance)]
+    return min(row), max(row)
+
+
+def band_pixels(image) -> tuple[list[int], list[int]]:
+    """Columns holding lit glyph pixels and columns holding any other subtitle ink."""
+    lit, ink = set(), set()
+    for y in BAND:
+        for x in range(image.width):
+            pixel = image.getpixel((x, y))
+            if min(pixel) >= 220:
+                lit.add(x)
+            elif 100 <= sum(pixel) / 3 <= 215:
+                ink.add(x)
+    return sorted(lit), sorted(ink)
+
+
+def lit_chars_at(text: str, milliseconds: float) -> int:
+    """How many characters the seeded clock has spoken `milliseconds` into the narration."""
+    starts = []
+    for index in range(0, len(text), 2):
+        token = text[index:index + 2]
+        start, end = 250 + index // 2 * 500, 600 + index // 2 * 500
+        starts += [round(start + (end - start) * offset / len(token))
+                   for offset in range(len(token))]
+    return sum(1 for value in starts if value <= milliseconds)
+
+
+def loudness(video: Path) -> float:
+    result = subprocess.run(
+        [FFMPEG, "-nostdin", "-i", str(video), "-af",
+         "loudnorm=I=-14:TP=-1.5:LRA=11:print_format=json", "-f", "null", "-"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        stdin=subprocess.DEVNULL)
+    return float(json.loads(result.stderr[result.stderr.rindex("{"):result.stderr.rindex("}") + 1])
+                 ["input_i"])
+
+
+NEEDS = "ffmpeg, ffprobe, edge-tts and Pillow are required"
+
+
+@unittest.skipUnless(FFMPEG and FFPROBE and e2e.have_dist("edge-tts") and e2e.have_dist("Pillow"),
+                     NEEDS)
+class RenderedOutputTests(unittest.TestCase):
+    """What the rendered artifact itself shows: the subtitle clock, the normalized
+    loudness, the duration check, the review packet and the chip row."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.TemporaryDirectory(prefix="dv-render-output-")
+        cls.root = Path(cls._tmp.name)
+        cls.build = cls.root / "screen_demo-output"
+        (cls.build / "tts").mkdir(parents=True)
+        make_page_take(cls.build / "take.mp4")
+        cls.episode = e2e.delivery_episode()
+        cls.episode["segments"][0].update(case="F-01", label="签" * 24)
+        cls.episode["segments"][1]["case"] = "F-01"
+        for segment in cls.episode["segments"]:
+            e2e.seed_narration(cls.build, segment)
+        e2e.write_episode(cls.build, cls.episode)
+        cls.code, cls.output = e2e.run(str(SCRIPTS / "render.py"), "render", str(cls.build))
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._tmp.cleanup()
+
+    def setUp(self):
+        self.assertEqual(self.code, 0, self.output)
+        self.report = json.loads((self.build / "quality_gate" / "report.json")
+                                 .read_text(encoding="utf-8"))
+
+    def copy(self, name: str) -> Path:
+        target = self.root / name
+        shutil.copytree(self.build, target)
+        return target
+
+    def test_the_subtitle_lights_up_exactly_as_far_as_the_narration_has_gone(self):
+        texts = {segment["id"]: segment["text"] for segment in self.episode["segments"]}
+        for item in json.loads((self.build / "timeline.json").read_text(encoding="utf-8")):
+            with self.subTest(segment=item["id"]):
+                when = (item["start"] + item["end"]) / 2
+                frame_index = round(when * render.FPS)
+                spoken_ms = frame_index / render.FPS * 1000 - item["start"] * 1000 - render.LEAD * 1000
+                lit, ink = band_pixels(frame(self.build, when))
+
+                expected = lit_chars_at(texts[item["id"]], spoken_ms)
+                self.assertGreater(expected, 0)
+                self.assertLess(expected, len(texts[item["id"]]))
+                self.assertAlmostEqual(lit[-1] - lit[0], expected * 48, delta=18)
+                self.assertGreater(len([x for x in ink if x > lit[-1] + 4]), 100)
+
+    def test_no_subtitle_is_lit_before_the_narration_starts(self):
+        for when in (0.033, 0.1):
+            with self.subTest(when=when):
+                self.assertEqual(band_pixels(frame(self.build, when)), ([], []))
+
+    def test_the_artifact_is_normalized_to_fourteen_lufs(self):
+        measured = loudness(self.build / "screen_demo.mp4")
+        self.assertTrue(-15 <= measured <= -13, measured)
+        self.assertAlmostEqual(self.report["checks"]["loudness_lufs"], measured, delta=0.5)
+
+    def test_assemble_refuses_a_duration_off_from_the_plan_and_keeps_the_old_artifact(self):
+        build = self.copy("screen_demo-wrong-duration")
+        before = e2e.sha256(build / "screen_demo.mp4")
+        clips = [build / "clips" / "01-open.mp4", build / "clips" / "02-readback.mp4"]
+        planned = json.loads((build / "timeline.json").read_text(encoding="utf-8"))[-1]["end"]
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(render.RenderError, "final duration"):
+                render.assemble(build, clips, planned + 1.0)
+
+        self.assertFalse((build / render.STAGING_ARTIFACT).exists())
+        self.assertEqual(e2e.sha256(build / "screen_demo.mp4"), before)
+
+    def test_a_rerender_with_fewer_segments_drops_the_old_review_frames(self):
+        build = self.copy("screen_demo-one-segment")
+        episode = e2e.delivery_episode()
+        episode["segments"] = episode["segments"][:1]
+        episode["segments"][0].update(case="F-01", label="签" * 24)
+        e2e.write_episode(build, episode)
+
+        code, output = e2e.run(str(SCRIPTS / "render.py"), "render", str(build))
+
+        self.assertEqual(code, 0, output)
+        frames = sorted(path.name for path in (build / "review" / "frames").glob("*.png"))
+        self.assertEqual(frames, ["01-open-end.png", "01-open-mid.png", "01-open-start.png"])
+        draft = json.loads((build / "review" / "critic.draft.json").read_text(encoding="utf-8"))
+        self.assertEqual([item["segment"] for item in draft["reviewed_frames"]], ["01-open"] * 3)
+
+    def test_a_case_id_renders_with_a_full_width_label_inside_the_frame(self):
+        image = frame(self.build, 1.0)
+        case = span(image, e2e.dv_draw.CASE_CHIP, 45)
+        label = span(image, e2e.dv_draw.BACKING, 40)
+
+        self.assertGreaterEqual(min(case), 0)
+        self.assertLess(case[1], label[0])
+        self.assertLessEqual(max(label), e2e.dv_draw.W - e2e.dv_draw.CHIP_EDGE)
+        self.assertGreater(label[1] - label[0], 700)
+
+    def test_an_oversized_case_fails_preflight_and_render_without_a_traceback(self):
+        build = self.copy("screen_demo-long-case")
+        episode = json.loads(json.dumps(self.episode))
+        episode["segments"][0]["case"] = "标" * 60
+        e2e.write_episode(build, episode)
+        message = "01-open: case is too long for the chip row (60.0 units, max 24"
+
+        code, output = e2e.run(str(SCRIPTS / "preflight.py"), str(build))
+        self.assertEqual(code, 1, output)
+        self.assertIn(f"FAIL: {message}", output)
+        self.assertIn("PREFLIGHT=FAIL", output)
+        self.assertNotIn("Traceback", output)
+
+        code, output = e2e.run(str(SCRIPTS / "render.py"), "render", str(build))
+        self.assertEqual(code, 1, output)
+        self.assertIn(f"  - {message}", output)
+        self.assertNotIn("Traceback", output)
+        self.assertNotIn("RENDERED", output)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -80,6 +80,44 @@ def subtract(spans: list[dict], exempt: list[dict]) -> list[dict]:
     return kept
 
 
+NULL_MUXER_NOTE = re.compile(r"^\[(null|out#0/null) @|non monotonically increasing dts to muxer")
+
+
+def decode_failure(video: Path) -> str | None:
+    """Why a whole-file decode is not clean, else None.
+
+    ffmpeg exits 0 on a file that breaks off mid-stream, so the decode runs with
+    -xerror and its error-level lines are read as well. The null sink's own
+    complaint about repeated timestamps is not a decode error: a screen
+    recording can carry duplicate dts and still be intact.
+    """
+    try:
+        decode = subprocess.run(
+            ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", str(video), "-f", "null", "-"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace")
+    except OSError as exc:
+        raise RenderError(f"could not run ffmpeg: {exc}") from exc
+    lines, skipped = [], False
+    for line in decode.stderr.splitlines():
+        text = line.strip()
+        if not text:
+            continue
+        if NULL_MUXER_NOTE.search(text):
+            skipped = True
+        elif "Last message repeated" in text and skipped:
+            continue
+        else:
+            skipped = False
+            lines.append(text)
+    if decode.returncode == 0 and not lines:
+        return None
+    tail = lines[-6:]
+    while len(tail) > 1 and sum(map(len, tail)) > 600:
+        tail.pop(0)
+    return (f"whole-file decode is not clean (ffmpeg exit {decode.returncode})"
+            + (f": {'; '.join(tail)}" if tail else ""))
+
+
 def quality_gate(video: Path, work: Path, exempt: list[dict] | None = None) -> dict:
     """Deterministic delivery gate; hard failures make status=fail.
 
@@ -100,6 +138,9 @@ def quality_gate(video: Path, work: Path, exempt: list[dict] | None = None) -> d
                    key=lambda item: item["start"])
     card_s = sum(max(0.0, min(item["end"], total) - item["start"]) for item in cards)
 
+    broken = decode_failure(video)
+    if broken:
+        hard.append({"code": "M104", "message": broken})
     video_stream = next((s for s in streams if s.get("codec_type") == "video"), None)
     audio_stream = next((s for s in streams if s.get("codec_type") == "audio"), None)
     if video_stream is None:

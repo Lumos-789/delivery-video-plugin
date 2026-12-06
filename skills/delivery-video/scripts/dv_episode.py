@@ -533,6 +533,12 @@ def validate_episode(build: Path, episode: dict, report: Validation) -> Validati
         case = segment.get("case")
         if case is not None and not (isinstance(case, str) and case.strip()):
             report.errors.append(f"{segment_id}: case must be a non-empty string")
+        elif isinstance(case, str) and chip_units(case) > LABEL_MAX:
+            report.errors.append(
+                f"{segment_id}: case is too long for the chip row "
+                f"({chip_units(case):.1f} units, max {LABEL_MAX:g}; a Latin character "
+                "counts about half a unit)"
+            )
         text = segment.get("text")
         text_error = narration_text_error(text, required=kind == "shot")
         if text_error:

@@ -17,7 +17,7 @@
 | `segments` | yes | non-empty array with unique `id`s (two ids that differ only by case are duplicates); every segment is a shot (default) or a card |
 | `segments[].id` | yes | ASCII id used as a file stem: letters, digits, `_`, `-`, starting with a letter or digit |
 | `segments[].kind` | no | `shot` (default) or `card` |
-| `segments[].case` | no | acceptance-case chip in the chip row, e.g. `D-02`; recommended when the video covers 2+ cases |
+| `segments[].case` | no | acceptance-case chip in the chip row, e.g. `D-02`; recommended when the video covers 2+ cases. A few characters, at most about 24 character widths like the label (a Latin letter counts about half) |
 | `segments[].phase` | for feedback | `context`, `repro`, `actual`, `expected` or `impact`; becomes the second chip |
 | `segments[].label` | shots | short label chip, at most about 24 character widths (a Latin letter counts about half); optional on cards |
 | `segments[].shot` | shots | recording file relative to the build directory. It must stay inside it and out of the renderer's own files (`screen_demo.mp4`, `tts/`, `review/`, `clips/`, `quality_gate/`); this is judged by where the file really lives, so `CLIPS/x.mp4` and a symlink into `clips/` count as `clips/` |
@@ -188,6 +188,7 @@ For an attachment gate on an arbitrary mp4, run `render.py gate --video <mp4>` �
 | `E101` no audio | silent movie, no idea what's on | render via `render.py` with narration |
 | `M101`/`M102` wrong res/fps | blurry text, jitter | re-record/re-render; never scale up to fit |
 | `M111` low bitrate notice | possible text softness on dense pages | inspect at 1:1 first; sparse static UIs can compress legitimately. Re-record or re-encode only if text actually smears |
+| `M104` decode error | the video stops or breaks off partway | the file is damaged — a copy that did not finish transferring, or a hand re-encode that failed; restore the gated file or re-render |
 | `B101` black frames | "is it broken?" | the window was off-screen or occluded while recording; re-record |
 | `T301` long freeze | "is the player stuck?" | cut waiting ranges or add narration/interaction |
 | `T304` frozen-heavy | sluggish, "laggy" overall | speed up ranges, drop idle segments, give results their own segment |
@@ -196,6 +197,8 @@ For an attachment gate on an arbitrary mp4, run `render.py gate --video <mp4>` �
 | `L101`/`L102` loudness | too quiet or deafening, or not measurable at all | re-render with narration; `L102` means the measurement itself failed and carries the ffmpeg error |
 
 `E102` (non-AAC audio) only ever warns: the gate still passes and `verify_delivery.py` prints a WARN. `T301`, `B101` and `E301` are warnings below their hard thresholds and hard failures above.
+
+Every gate run and `verify_delivery.py` also decode the whole file once with `ffmpeg -xerror`. A truncated copy still reports its full length to a quick probe and ffmpeg exits 0 on it, so the error-level lines are read as well and the `M104` message carries the last of them. The null sink's note about repeated timestamps is not a decode error: a screen recording can carry duplicate timestamps and still be intact. This check does not catch a file cut exactly at a frame boundary: nothing errors while it decodes, it only ends early, and its frame count against the header is not compared.
 
 ## delivery.md
 
@@ -263,6 +266,7 @@ Awaiting user review — not uploaded / not published.
 | `corrupt TTS clock cache` | delete the named file; the line is synthesized again |
 | `legacy TTS cache files are ignored` | files from an older version; delete them |
 | `label is too long for the chip row` | a label is a few words — about 24 character widths, a Latin letter about half; move the detail into the narration |
+| `case is too long for the chip row` | a case id is a few characters and has the same limit as the label; keep the id and move the detail into the narration |
 | `chips must be one of […]` | the chip row is `top-left` or `top-right` |
 | Large black areas in a take | window off-screen or occluded during recording; re-record |
 | Subtitles clipped or covering controls | adjust `crop` or shorten the narration |
@@ -270,5 +274,7 @@ Awaiting user review — not uploaded / not published.
 | Gate hard failure | open `report.json`, fix the material per the highest-severity item; never touch thresholds |
 | `missing visual review` | look at `review/sheet_NN.png` and the frames, complete `review/critic.draft.json`, save it as `visual-critic.json` |
 | `… was edited after rendering` | `episode.json`, `timeline.json`, a take or the generated note changed since the render; re-render |
+| `quality report is not bound to this artifact` / `quality report profile is …` | the artifact was replaced after its gate, or the report comes from another profile; re-render. `render.py gate` writes a report without the episode, timeline and note bindings, so re-gating an existing build cannot fix this |
+| `decode integrity: whole-file decode is not clean` | `verify_delivery.py` hit a decode error in the artifact (`M104` in the gate); it is damaged — restore the gated file or re-render |
 | Final duration mismatch | re-render from scratch; do not trim the artifact by hand |
 | Portrait need | this pipeline is 16:9 landscape by design; use a portrait-dedicated recipe instead of hard-cropping |

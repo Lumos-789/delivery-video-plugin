@@ -202,6 +202,22 @@ class FieldTypeTests(unittest.TestCase):
         self.assertFalse(any("case must be" in error for error in
                              self.errors({"id": "s1", "case": "F-01"})))
 
+    def test_a_case_too_long_for_the_chip_row_is_rejected(self):
+        fits = self.errors({"id": "s1", "label": "入口", "case": "标" * 24})
+        self.assertFalse(any("case is too long" in error for error in fits), fits)
+        for length in (25, 60):
+            with self.subTest(length=length):
+                errors = self.errors({"id": "s1", "label": "入口", "case": "标" * length})
+                self.assertIn(f"s1: case is too long for the chip row ({length}.0 units, max 24; "
+                              "a Latin character counts about half a unit)", errors)
+
+    def test_the_case_limit_holds_for_latin_cases_and_lets_normal_ids_pass(self):
+        sentence = self.errors({"id": "s1", "label": "入口", "case": "Regression Run 2026-11"})
+        self.assertFalse(any("case is too long" in error for error in sentence), sentence)
+        run_of_wides = self.errors({"id": "s1", "label": "入口", "case": "W" * 80})
+        self.assertIn("s1: case is too long for the chip row (44.0 units, max 24; a Latin "
+                      "character counts about half a unit)", run_of_wides)
+
     def test_a_card_label_must_be_a_string_when_present(self):
         for value in (5, ["x"], ""):
             with self.subTest(label=value):

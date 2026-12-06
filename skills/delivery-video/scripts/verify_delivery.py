@@ -19,7 +19,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import argparse
 import json
 import shutil
-import subprocess
 
 import dv_episode
 from dv_core import (
@@ -31,6 +30,7 @@ from dv_core import (
     run_json,
     sha256,
 )
+from dv_gate import decode_failure
 
 
 def probe(path: Path) -> dict:
@@ -415,17 +415,11 @@ def main() -> int:
     if duration in (None, "N/A") or float(duration) <= 1:
         errors.append(f"invalid duration: {duration}")
     try:
-        decode = subprocess.run(
-            ["ffmpeg", "-nostdin", "-v", "error", "-i", str(video), "-f", "null", "-"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
-    except OSError as exc:
-        return fail([f"could not run ffmpeg: {exc}"], warnings)
-    if decode.returncode:
-        errors.append(f"decode failed: {decode.stderr.strip()[-500:]}")
+        broken = decode_failure(video)
+    except RenderError as exc:
+        return fail([str(exc)], warnings)
+    if broken:
+        errors.append(f"decode integrity: {broken}")
 
     report_path = build / "quality_gate" / "report.json"
     gate: dict = {}
@@ -448,7 +442,7 @@ def main() -> int:
         if gate.get("profile") != "delivery-v1":
             errors.append(
                 f"quality report profile is {gate.get('profile')!r}; "
-                "rerun the gate: render.py gate --video <mp4> --work <dir>"
+                "re-render with render.py"
             )
         if (gate.get("checks") or {}).get("loudness_lufs", 0) is None:
             errors.append(
@@ -467,7 +461,7 @@ def main() -> int:
     if gate and gate.get("video_sha256") != digest:
         errors.append(
             "quality report is not bound to this artifact "
-            "(video_sha256 missing or mismatched); rerun the gate"
+            "(video_sha256 missing or mismatched); re-render with render.py"
         )
     episode_path = build / "episode.json"
     episode = None

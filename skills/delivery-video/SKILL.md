@@ -109,9 +109,9 @@ Build directory: `build/screen_demo-<slug>/`. Full field reference: [references/
     {"id": "00-open", "kind": "card", "title": "Order task list 2.0",
      "text": "This demo covers owner reassignment for the operations team."},
     {"id": "01-entry", "case": "F-01", "label": "Entry", "shot": "take-01.mp4",
-     "start": 0.5, "end": 11.5,
-     "text": "Open the order detail page; the task list and the save action are both here."},
-    {"id": "99-close", "kind": "card", "title": "Both cases passed", "duration": 2}
+     "start": 0.5, "end": 8.4,
+     "text": "Open the order detail page, change the owner and save; the task list and the save action are both here."},
+    {"id": "99-close", "kind": "card", "title": "Case F-01 passed", "duration": 1}
   ]
 }
 ```
@@ -197,9 +197,9 @@ The same renderer and gate also produce bug/feedback videos. Set `intent: "feedb
   },
   "segments": [
     {"id": "01-repro", "phase": "repro", "label": "复现", "shot": "take-01.mp4",
-     "start": 0.5, "end": 12.0, "text": "照着三个步骤操作，保存后回到列表。"},
+     "start": 0.5, "end": 5.0, "text": "照着三个步骤操作，保存后回到列表。"},
     {"id": "02-actual", "phase": "actual", "label": "现象", "shot": "take-01.mp4",
-     "start": 12.0, "end": 20.0, "text": "列表这里仍然是旧总额，和刚才保存的数值对不上。"}
+     "start": 12.0, "end": 17.3, "text": "列表这里仍然是旧总额，和刚才保存的数值对不上。"}
   ]
 }
 ```

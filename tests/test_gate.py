@@ -54,7 +54,8 @@ class QualityGateDetectTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def run_gate(self, detect_logs: dict[str, str], frame_rate: str = "30/1",
-                exempt=None, loudnorm_ok: bool = True) -> dict:
+                exempt=None, loudnorm_ok: bool = True, input_i: str = "-14.0",
+                decode: tuple[int, str] = (0, "")) -> dict:
         probe = {
             "streams": [
                 {"codec_type": "video", "codec_name": "h264",
@@ -63,12 +64,14 @@ class QualityGateDetectTests(unittest.TestCase):
             ],
             "format": {"duration": str(self.DURATION), "size": "1500000"},
         }
-        loudnorm = '[loudnorm @ 0x0] {\n "input_i" : "-14.0"\n}\n'
+        loudnorm = f'[loudnorm @ 0x0] {{\n "input_i" : "{input_i}"\n}}\n'
 
         def fake_run(args, **_kwargs):
             if args[0] == "ffprobe":
                 return types.SimpleNamespace(
                     returncode=0, stdout=json.dumps(probe), stderr="")
+            if "-xerror" in args:
+                return types.SimpleNamespace(returncode=decode[0], stdout="", stderr=decode[1])
             joined = " ".join(args)
             for token, log in detect_logs.items():
                 if token in joined:
@@ -176,6 +179,51 @@ class QualityGateDetectTests(unittest.TestCase):
         self.assertIn("L102", [item["code"] for item in report["hard_failures"]])
         self.assertEqual(report["status"], "fail")
 
+    def test_a_video_ffmpeg_cannot_decode_to_the_end_fails_as_m104(self):
+        quiet = {"blackdetect": "", "freezedetect": "", "silencedetect": ""}
+        errors = "[h264 @ 0x1] Invalid NAL unit size (31535 > 16961).\n" \
+                 "[in#0/mov @ 0x2] partial file"
+
+        clean = self.run_gate(quiet)
+        failing = self.run_gate(quiet, decode=(183, errors))
+        logged = self.run_gate(quiet, decode=(0, errors))
+
+        self.assertNotIn("M104", [item["code"] for item in clean["hard_failures"]])
+        self.assertEqual(clean["status"], "pass")
+        for report in (failing, logged):
+            self.assertEqual([item["code"] for item in report["hard_failures"]], ["M104"])
+            self.assertEqual(report["status"], "fail")
+            self.assertIn("whole-file decode is not clean", report["hard_failures"][0]["message"])
+            self.assertIn("Invalid NAL unit size", report["hard_failures"][0]["message"])
+            self.assertIn("partial file", report["hard_failures"][0]["message"])
+        self.assertIn("ffmpeg exit 183", failing["hard_failures"][0]["message"])
+
+    def test_repeated_timestamps_are_not_a_decode_failure(self):
+        quiet = {"blackdetect": "", "freezedetect": "", "silencedetect": ""}
+        recording = ("[null @ 0x1] Application provided invalid, non monotonically increasing "
+                     "dts to muxer in stream 0: 3 >= 3\n"
+                     "   Last message repeated 4 times\n")
+
+        report = self.run_gate(quiet, decode=(0, recording))
+
+        self.assertEqual(report["hard_failures"], [])
+        self.assertEqual(report["status"], "pass")
+
+    def test_a_timestamp_note_does_not_hide_a_real_decode_error(self):
+        quiet = {"blackdetect": "", "freezedetect": "", "silencedetect": ""}
+        mixed = ("[null @ 0x1] Application provided invalid, non monotonically increasing "
+                 "dts to muxer in stream 0: 3 >= 3\n"
+                 "   Last message repeated 4 times\n"
+                 "[h264 @ 0x3] Error splitting the input into NAL units.\n"
+                 "   Last message repeated 2 times\n")
+
+        report = self.run_gate(quiet, decode=(0, mixed))
+
+        self.assertEqual([item["code"] for item in report["hard_failures"]], ["M104"])
+        message = report["hard_failures"][0]["message"]
+        self.assertIn("Error splitting the input into NAL units", message)
+        self.assertNotIn("non monotonically", message)
+
     def test_a_report_path_that_cannot_be_created_is_a_clean_fail(self):
         self.work = self.video.parent / "gate"
         self.work.write_bytes(b"not a directory")
@@ -207,5 +255,60 @@ class QualityGateDetectTests(unittest.TestCase):
 
         self.assertEqual([item["code"] for item in failing["hard_failures"]], ["C301"])
         self.assertIn("8s", failing["hard_failures"][0]["message"])
+
+    def test_a_loudness_outside_the_band_is_a_hard_failure(self):
+        quiet = {"blackdetect": "", "freezedetect": "", "silencedetect": ""}
+        for loudness in ("-31.8", "-3.0"):
+            with self.subTest(loudness=loudness):
+                report = self.run_gate(quiet, input_i=loudness)
+                self.assertEqual([item["code"] for item in report["hard_failures"]], ["L101"])
+                self.assertIn(f"integrated loudness {loudness} LUFS outside [-30,-5]",
+                              report["hard_failures"][0]["message"])
+                self.assertEqual(report["checks"]["loudness_lufs"], float(loudness))
+
+    def test_loudness_inside_the_band_including_its_edges_passes(self):
+        quiet = {"blackdetect": "", "freezedetect": "", "silencedetect": ""}
+        for loudness in ("-14.0", "-30", "-5"):
+            with self.subTest(loudness=loudness):
+                report = self.run_gate(quiet, input_i=loudness)
+                self.assertEqual(report["hard_failures"], [])
+                self.assertEqual(report["status"], "pass")
+
+    def test_a_silence_of_five_seconds_or_more_is_a_hard_failure(self):
+        for length in (5.0, 6.2):
+            with self.subTest(length=length):
+                report = self.run_gate({
+                    "blackdetect": "", "freezedetect": "",
+                    "silencedetect": "[Parsed_silencedetect_0 @ 0x1] silence_start: 2.1\n"
+                                     f"[Parsed_silencedetect_0 @ 0x1] silence_end: {2.1 + length} | "
+                                     f"silence_duration: {length}\n",
+                })
+                self.assertEqual([item["code"] for item in report["hard_failures"]], ["E301"])
+                self.assertIn(f"longest silence span {length:.1f}s >= 5.0s",
+                              report["hard_failures"][0]["message"])
+
+    def test_a_silence_between_two_and_five_seconds_only_warns(self):
+        for length in (2.0, 4.9):
+            with self.subTest(length=length):
+                report = self.run_gate({
+                    "blackdetect": "", "freezedetect": "",
+                    "silencedetect": "[Parsed_silencedetect_0 @ 0x1] silence_start: 3\n"
+                                     "[Parsed_silencedetect_0 @ 0x1] silence_end: "
+                                     f"{3 + length} | silence_duration: {length}\n",
+                })
+                self.assertEqual(report["hard_failures"], [])
+                self.assertEqual([item["code"] for item in report["warnings"]], ["E301"])
+                self.assertEqual(report["status"], "pass")
+
+    def test_a_silence_shorter_than_two_seconds_is_not_reported(self):
+        report = self.run_gate({
+            "blackdetect": "", "freezedetect": "",
+            "silencedetect": "[Parsed_silencedetect_0 @ 0x1] silence_start: 3\n"
+                             "[Parsed_silencedetect_0 @ 0x1] silence_end: 4.5 | "
+                             "silence_duration: 1.5\n",
+        })
+        self.assertEqual(report["hard_failures"], [])
+        self.assertEqual(report["warnings"], [])
+
 if __name__ == "__main__":
     unittest.main()

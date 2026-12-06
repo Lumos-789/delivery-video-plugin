@@ -1,5 +1,52 @@
 # Changelog
 
+## 1.5.0
+
+Behavior changes to know before upgrading:
+
+- The quality gate decodes the whole file once and fails it as `M104` when ffmpeg
+  reports a decode error. The three scans and the loudness measurement only
+  looked at ffmpeg's exit code, which stays 0 when a file breaks off mid-stream,
+  and a quick probe still reports the promised length: a copy of an artifact cut
+  to 55% of its bytes passed with `score=100`. The decode runs with `-xerror` and
+  its error-level lines are read as well. The null sink's note about repeated
+  timestamps does not count, because a screen recording can carry duplicate
+  timestamps and still be intact. `verify_delivery.py` runs the same check and
+  reports `decode integrity`. Every gate run costs one more full decode. A file
+  cut exactly at a frame boundary raises no decode error and is still not caught:
+  the decoded frame count is not compared with the header.
+- A `case` wider than about 24 character widths (a Latin letter counts about
+  half) is rejected before rendering, like a label. It used to be drawn at any
+  length and pushed the label chip off the frame while preflight and the gate
+  still passed.
+
+### Fixes
+
+- `verify_delivery.py` says `re-render with render.py` when the artifact was
+  replaced after its gate or the report comes from another profile. The old hint
+  was `rerun the gate`, and following it ran `render.py gate` over the bound
+  report and dropped its episode, timeline and note bindings.
+- The shipped recipes pass preflight as written. `examples/episode.example.json`
+  failed `C301` with 8.2 seconds of cards and fast-forwarded two segments, and its
+  opening narration promised an "empty selection check" the recipe does not
+  contain. The minimal shape in `SKILL.md` failed `C301` as well and said "both
+  cases passed" over one case. The feedback example and the feedback block in
+  `SKILL.md` played at about 2.5x and 1.6x. Every shot range now matches its
+  narration length.
+
+### Tests
+
+- Tests grew from 172 to 208. New files: `test_gate_real` (a truncated, a
+  too-quiet and a silent-tail file against real ffmpeg), `test_evidence_rules`
+  (evidence sha256, evidence duration and the interval against the real take, in
+  preflight and in verify), `test_render_output` (subtitle clock, normalized
+  loudness, final-duration check, stale review frames, the chip row after a
+  render), `test_chip_row` and `test_examples` (the shipped recipes at three
+  narration tempos, offline). `test_gate` gains the `M104`, `L101` and `E301`
+  stubs; `test_episode` and `test_feedback_binding` gain the case limit and the
+  two re-render hints. Each new assertion was checked against a mutant of the
+  code it guards.
+
 ## 1.4.0
 
 Behavior changes to know before upgrading:

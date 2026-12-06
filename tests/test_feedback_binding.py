@@ -207,12 +207,46 @@ class FeedbackReportBindingTests(unittest.TestCase):
         self.assertIn("feedback markdown was edited after rendering", output)
         self.assertIn("feedback.generated.md sha256 mismatch", output)
 
+    def test_an_artifact_replaced_after_rendering_is_told_to_re_render(self):
+        build = self.copy_build("replaced-artifact")
+        video = build / "screen_demo.mp4"
+        replacement = build / "replacement.mp4"
+        subprocess.run(
+            [FFMPEG, "-nostdin", "-y", "-v", "error", "-i", str(video), "-c:v", "libx264",
+             "-crf", "23", "-c:a", "aac", str(replacement)],
+            check=True, stdin=subprocess.DEVNULL,
+        )
+        replacement.replace(video)
+
+        code, output = self.run_verify(build)
+
+        self.assertEqual(code, 1, output)
+        self.assertIn("quality report is not bound to this artifact", output)
+        self.assertIn("(video_sha256 missing or mismatched); re-render with render.py", output)
+        self.assertNotIn("rerun the gate", output)
+        self.assertNotIn("render.py gate", output)
+
+    def test_a_report_from_another_profile_is_told_to_re_render(self):
+        build = self.copy_build("foreign-profile")
+        report_path = build / "quality_gate" / "report.json"
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+        report["profile"] = "delivery-v0"
+        report_path.write_text(json.dumps(report), encoding="utf-8")
+
+        code, output = self.run_verify(build)
+
+        self.assertEqual(code, 1, output)
+        self.assertIn("quality report profile is 'delivery-v0'; re-render with render.py", output)
+        self.assertNotIn("rerun the gate", output)
+        self.assertNotIn("render.py gate", output)
+
 
 class UnparsableFrameRateTests(unittest.TestCase):
     """A tampered artifact reporting avg_frame_rate 0/0 fails with a FAIL line."""
 
     def test_zero_denominator_reports_fail_line_not_traceback(self):
         import io
+        import subprocess
         import types
         from contextlib import redirect_stdout
         from unittest import mock
@@ -233,7 +267,7 @@ class UnparsableFrameRateTests(unittest.TestCase):
                     mock.patch.object(verify.shutil, "which", return_value="/usr/bin/ffmpeg"), \
                     mock.patch.object(verify, "probe", return_value=probe), \
                     mock.patch.object(
-                        verify.subprocess, "run",
+                        subprocess, "run",
                         return_value=types.SimpleNamespace(returncode=0, stderr="")), \
                     redirect_stdout(stdout):
                 code = verify.main()
