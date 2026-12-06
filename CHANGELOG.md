@@ -48,21 +48,22 @@ Behavior changes to know before upgrading:
   only.
 - The `T304` message and the gate-code table no longer suggest raising the playback
   speed. A narrated shot stays on screen exactly as long as its narration, so a
-  wider range played faster brings in more of the same still page: reproduced here,
-  the failures came back identical at 1.5x. `SKILL.md` and the references now state
-  the rule (2 seconds of unchanged picture fail `T301`, and a still result page
-  counts) and the three ways out. Two of their details are measured, not assumed:
-  a mouse cursor, a spinner or a highlight moving over the page does not save it —
-  what counts is the page itself changing — and keeping the still shot under 2
-  seconds only holds while still frames stay under a fifth of the footage.
+  wider range played faster changes nothing while it adds more of the same still
+  page: reproduced here, the failures came back identical at 1.5x. `SKILL.md` and
+  the references now state the rule (2 seconds of unchanged picture fail `T301`,
+  and a still result page counts) and the three ways out. Two of their details are
+  measured, not assumed: a mouse cursor, a spinner or a highlight moving over the
+  page does not save it — what counts is the page itself changing — and keeping the
+  still shot under 2 seconds only holds while still frames stay under a fifth of
+  the footage.
 - The npm package no longer ships `__pycache__`. `files` listed the whole `scripts/`
   directory, which npm packs regardless of `.gitignore`, so six stale `.pyc` files
   went out with it; it now lists `skills/delivery-video/scripts/*.py`.
-- `npm test` names a missing dependency and exits non-zero. On an interpreter
-  without `edge-tts` it reported `OK (skipped=75)` and exited 0. It now checks for
-  `ffmpeg`/`ffprobe` and the `edge-tts` and `Pillow` packages first, and runs
-  Python with `-B` so the tests no longer write bytecode into the checkout. Running
-  `unittest` directly still skips.
+- `npm test` names a missing dependency and exits non-zero. On this machine's
+  Python 3.9, which has no `edge-tts`, it reported `OK (skipped=75)` and exited 0.
+  It now checks for `ffmpeg`/`ffprobe` and the `edge-tts` and `Pillow` packages
+  first, and runs Python with `-B` so the tests no longer write bytecode into the
+  checkout. Running `unittest` directly still skips.
 - Text that did not match the code. Cards may cover a quarter of the video, or up
   to 8 seconds in a video shorter than 32 seconds but never more than the real
   footage — the quarter rule does not bite in a short video. The README's
