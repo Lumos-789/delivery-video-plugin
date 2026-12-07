@@ -61,9 +61,11 @@ def load_json(path: Path) -> object:
         raise RenderError(f"invalid JSON in {path}: {exc}") from exc
     try:
         data = json.loads(text)
+        hit = lone_surrogate_at(data)
+    except RecursionError as exc:
+        raise RenderError(f"{path.name} is nested too deep to read") from exc
     except json.JSONDecodeError as exc:
         raise RenderError(f"invalid JSON in {path}: {exc}") from exc
-    hit = lone_surrogate_at(data)
     if hit:
         raise RenderError(
             f"{path.name} contains a lone surrogate escape ({hit}); "

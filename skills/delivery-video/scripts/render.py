@@ -438,6 +438,10 @@ def card_intervals(timeline_path: Path) -> list[dict]:
     """Card intervals from a rendered timeline, for gating the same mp4 again."""
     try:
         data = json.loads(timeline_path.read_text(encoding="utf-8"))
+    except UnicodeDecodeError as exc:
+        raise RenderError(f"{timeline_path.name} is not valid UTF-8: {exc}") from exc
+    except RecursionError as exc:
+        raise RenderError(f"{timeline_path.name} is nested too deep to read") from exc
     except (OSError, json.JSONDecodeError) as exc:
         raise RenderError(f"cannot read timeline {timeline_path}: {exc}") from exc
     if not isinstance(data, list):

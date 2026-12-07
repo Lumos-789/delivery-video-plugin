@@ -120,7 +120,11 @@ Behavior changes to know before upgrading:
   carry a lone surrogate — a demo-stage evidence self-check id, for instance —
   still ended in a traceback at the `print`. FAIL and WARN lines now escape the
   characters they cannot print (`\ud800` form) instead of failing, and the check
-  that a path stays inside the build rejects control characters up front.
+  that a path stays inside the build rejects control characters up front. The same
+  refusal covers an `*.evidence.json` whose bytes are not valid UTF-8 (it used to
+  end in a traceback at all three entry points), the `timeline.json` passed to
+  `render.py gate --timeline` (same), and a file nested too deep for the JSON
+  reader, which reports `is nested too deep to read` instead of a `RecursionError`.
 - `tests/test_e2e.py` is split by theme into `test_e2e` (render) and
   `test_e2e_verify` (verification) over a shared `e2e_common` module, for staying
   under the project's 800-line file cap; the assertions are unchanged and the two
@@ -128,7 +132,7 @@ Behavior changes to know before upgrading:
 
 ### Tests
 
-- Tests grew from 172 to 239. New files: `test_gate_real` (a truncated, a
+- Tests grew from 172 to 244. New files: `test_gate_real` (a truncated, a
   too-quiet and a silent-tail file against real ffmpeg), `test_evidence_rules`
   (evidence sha256, evidence duration and the interval against the real take, in
   preflight and in verify), `test_render_output` (subtitle clock, normalized

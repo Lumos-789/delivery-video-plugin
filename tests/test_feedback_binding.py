@@ -265,6 +265,30 @@ class FeedbackReportBindingTests(unittest.TestCase):
         self.assertIn("DELIVERY=FAIL", output)
         self.assertNotIn("Traceback", output)
 
+    def test_an_evidence_file_that_is_not_valid_utf8_is_a_fail_line(self):
+        build = self.copy_build("evidence-invalid-utf8")
+        (build / "screen_demo.evidence.json").write_bytes(
+            b'{"kind": "demo-stage-recording", "x": "\xff"}')
+
+        code, output = self.run_verify(build)
+
+        self.assertEqual(code, 1, output)
+        self.assertIn("FAIL: 01-repro: screen_demo.evidence.json is not valid UTF-8", output)
+        self.assertIn("DELIVERY=FAIL", output)
+        self.assertNotIn("Traceback", output)
+
+    def test_a_deeply_nested_episode_is_a_fail_line_not_a_traceback(self):
+        build = self.copy_build("deeply-nested-episode")
+        deep = '{"voice": "v", "segments": ' + '[' * 60000 + ']' * 60000 + '}'
+        (build / "episode.json").write_text(deep, encoding="utf-8")
+
+        code, output = self.run_verify(build)
+
+        self.assertEqual(code, 1, output)
+        self.assertIn("FAIL: episode.json is nested too deep", output)
+        self.assertIn("DELIVERY=FAIL", output)
+        self.assertNotIn("Traceback", output)
+
     def test_a_lone_surrogate_segment_id_is_a_fail_line_not_a_traceback(self):
         """A lone surrogate in the id used to kill the second FAIL line's print."""
         build = self.copy_build("lone-surrogate-id")

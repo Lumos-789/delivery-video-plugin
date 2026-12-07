@@ -155,6 +155,47 @@ class MalformedEpisodeTests(unittest.TestCase):
         self.assertNotIn("PREFLIGHT=PASS", output)
         self.assertNotIn("Traceback", output)
 
+    def test_an_evidence_file_that_is_not_valid_utf8_is_a_fail_line_for_every_entry(self):
+        self.write_episode(lambda episode: None)
+        (self.build / "stage.evidence.json").write_bytes(
+            b'{"kind": "demo-stage-recording", "x": "\xff\xfe"}')
+
+        for command in (["preflight.py", str(self.build)],
+                        ["render.py", "render", str(self.build)]):
+            with self.subTest(entry=command[0]):
+                code, output = run_entry(*command, env=stub_env(self.root))
+
+                self.assertEqual(code, 1, output)
+                self.assertIn("stage.evidence.json is not valid UTF-8", output)
+                self.assertNotIn("Traceback", output)
+        self.assertFalse((self.build / "screen_demo.mp4").exists())
+
+    def test_a_deeply_nested_episode_is_a_fail_line_not_a_traceback(self):
+        deep = '{"voice": "v", "segments": ' + '[' * 60000 + ']' * 60000 + '}'
+        (self.build / "episode.json").write_text(deep, encoding="utf-8")
+
+        for command in (["preflight.py", str(self.build)],
+                        ["render.py", "render", str(self.build)]):
+            with self.subTest(entry=command[0]):
+                code, output = run_entry(*command, env=stub_env(self.root))
+
+                self.assertEqual(code, 1, output)
+                self.assertIn("episode.json is nested too deep", output)
+                self.assertNotIn("Traceback", output)
+        self.assertFalse((self.build / "screen_demo.mp4").exists())
+
+    def test_a_timeline_that_is_not_valid_utf8_is_a_fail_line_for_the_gate(self):
+        (self.build / "timeline.json").write_bytes(b"not \xff utf8")
+
+        code, output = run_entry("render.py", "gate", "--video",
+                                 str(self.build / "stage.mp4"),
+                                 "--timeline", str(self.build / "timeline.json"),
+                                 "--work", str(self.root / "gate-work"))
+
+        self.assertEqual(code, 1, output)
+        self.assertIn("timeline.json is not valid UTF-8", output)
+        self.assertNotIn("Traceback", output)
+
 
 @unittest.skipUnless(FFMPEG and FFPROBE and have_dist("edge-tts") and have_dist("Pillow"),
                      "ffmpeg, ffprobe, edge-tts and Pillow are required")

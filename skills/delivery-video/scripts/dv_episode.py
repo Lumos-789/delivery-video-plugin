@@ -155,13 +155,15 @@ def load_episode(path: Path) -> dict:
         raise RenderError(f"missing {path}")
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
+        hit = lone_surrogate_at(data)
     except UnicodeDecodeError as exc:
         raise RenderError(f"{path.name} is not valid UTF-8: {exc}") from exc
+    except RecursionError as exc:
+        raise RenderError(f"{path.name} is nested too deep to read") from exc
     except (OSError, json.JSONDecodeError) as exc:
         raise RenderError(f"invalid JSON in {path}: {exc}") from exc
     if not isinstance(data, dict):
         raise RenderError("episode.json must be an object")
-    hit = lone_surrogate_at(data)
     if hit:
         raise RenderError(
             f"{path.name} contains a lone surrogate escape ({hit}); "
@@ -172,6 +174,12 @@ def load_episode(path: Path) -> dict:
 def load_evidence(prefix: str, path: Path, report: Validation) -> dict | None:
     try:
         evidence = json.loads(path.read_text(encoding="utf-8"))
+    except UnicodeDecodeError as exc:
+        report.errors.append(f"{prefix}: {path.name} is not valid UTF-8: {exc}")
+        return None
+    except RecursionError as exc:
+        report.errors.append(f"{prefix}: {path.name} is nested too deep to read")
+        return None
     except (OSError, json.JSONDecodeError) as exc:
         report.errors.append(f"{prefix}: invalid evidence JSON {path.name}: {exc}")
         return None
