@@ -124,7 +124,7 @@ Narration seconds are the segment's on-screen length: the spoken audio plus a 0.
 | --- | --- |
 | `screen_demo.mp4` | the artifact: 1920x1080, 30fps, h264, narrated, loudness-normalized. Written under a staging name and renamed once complete, so an interrupted re-render leaves the previous artifact intact |
 | `timeline.json` | per segment: kind, in-video range, label and case; shots add the source file, source range, playback speed, the take's SHA256 and, for an evidence-backed take, the evidence file's SHA256; cards add the title |
-| `cover.png` | the frame at 2s; a video of 2s or shorter is represented by its frame 0.1s before the end. The render fails when no cover frame can be taken |
+| `cover.png` | the frame at 2s; a video whose video track is 2s or shorter is represented by its frame 0.1s before the end (the video track decides — the loudnorm pass stretches the audio past it). The render fails when no cover frame can be taken |
 | `clips/` | the per-segment clips and the assembly files (named with a leading `_`); safe to delete |
 | `review/frames/<id>-start\|mid\|end.png` | full-resolution first, middle and last frame of every segment |
 | `review/sheet_NN.png` | contact sheets, six segments per page, captioned with range and playback speed |
@@ -276,6 +276,7 @@ Awaiting user review — not uploaded / not published.
 | `HARD FAIL <code>` | open `report.json`, fix the material per the gate-code table above; never touch thresholds |
 | `missing visual review` | look at `review/sheet_NN.png` and the frames, complete `review/critic.draft.json`, save it as `visual-critic.json` |
 | `… was edited after rendering` | `episode.json`, `timeline.json`, a take or the generated note changed since the render; re-render |
+| `… is not valid UTF-8` / `contains a lone surrogate escape` / `… path contains a control character or lone surrogate` | the episode, the feedback report or a bound path holds bytes or `\ud800`-style escapes that no render output could carry; the line names the file and where the text sits — fix that text in the file it names |
 | `quality report is not bound to this artifact` / `quality report profile is …` | the artifact was replaced after its gate, or the report comes from another profile; re-render. `render.py gate` writes a report without the episode, timeline and note bindings, so re-gating an existing build cannot fix this |
 | `decode integrity: whole-file decode is not clean` | `verify_delivery.py` hit a decode error in the artifact (`M104` in the gate); it is damaged — restore the gated file or re-render |
 | `final duration …s != expected …s` | the assembled artifact is not as long as the plan; re-render from scratch, and do not trim the artifact by hand |

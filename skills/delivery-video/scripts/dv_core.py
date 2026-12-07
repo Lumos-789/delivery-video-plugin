@@ -137,6 +137,39 @@ class RenderError(Exception):
     pass
 
 
+def lone_surrogate_at(value: object, where: str = "") -> str | None:
+    """The printable path of the first lone surrogate in a decoded JSON payload.
+    A `\\ud800` escape decodes to a lone surrogate; printing or writing it raises,
+    so the JSON readers refuse the file instead."""
+    if isinstance(value, str):
+        if any(unicodedata.category(char) == "Cs" for char in value):
+            return where or "the top level"
+        return None
+    if isinstance(value, list):
+        for index, item in enumerate(value):
+            hit = lone_surrogate_at(item, f"{where}[{index}]")
+            if hit:
+                return hit
+        return None
+    if isinstance(value, dict):
+        for key, item in value.items():
+            step = key if isinstance(key, str) and key.isidentifier() else ascii(key)
+            hit = lone_surrogate_at(item, f"{where}.{step}" if where else str(step))
+            if hit:
+                return hit
+            hit = lone_surrogate_at(key, f"{where}<key {ascii(key)}>" if where
+                                    else f"<key {ascii(key)}>")
+            if hit:
+                return hit
+        return None
+    return None
+
+
+def printable(text: str) -> str:
+    """A FAIL line must survive whatever characters the material carried."""
+    return text.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
 def run(args: list[str]) -> str:
     try:
         result = subprocess.run(
@@ -175,6 +208,18 @@ def duration(path: Path) -> float:
 def probe_json(path: Path) -> dict:
     return run_json(["ffprobe", "-v", "error", "-print_format", "json",
                      "-show_streams", "-show_format", str(path)])
+
+
+def video_duration(path: Path) -> float:
+    """The video track's own length. The container duration also counts every audio
+    stream, and the loudnorm pass stretches the audio past the video's end."""
+    data = run_json(["ffprobe", "-v", "error", "-select_streams", "v:0",
+                     "-show_entries", "stream=duration", "-of", "json", str(path)])
+    streams = data.get("streams") or []
+    value = streams[0].get("duration") if streams else None
+    if value in (None, "N/A"):
+        raise RenderError(f"no video duration: {path}")
+    return float(value)
 
 
 def probe_video(path: Path) -> tuple[int, int, float]:

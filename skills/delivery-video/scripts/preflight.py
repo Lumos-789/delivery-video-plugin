@@ -24,16 +24,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import argparse
 
-from dv_core import BUILD_NAME, RenderError
+from dv_core import BUILD_NAME, RenderError, printable
 from dv_episode import validate
 from dv_plan import describe, prepare, problems, retime_notice, summary
 
 
 def finish(errors: list[str], warnings: list[str]) -> int:
     for warning in warnings:
-        print(f"WARN: {warning}")
+        print(f"WARN: {printable(warning)}")
     for error in errors:
-        print(f"FAIL: {error}")
+        print(f"FAIL: {printable(error)}")
     if errors:
         print(f"PREFLIGHT=FAIL issues={len(errors)}")
         return 1

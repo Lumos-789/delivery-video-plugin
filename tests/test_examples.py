@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import dv_core  # noqa: E402
 import fake_tts  # noqa: E402
 import preflight  # noqa: E402
-import test_e2e as e2e  # noqa: E402
+import e2e_common as e2e  # noqa: E402
 
 FFMPEG, FFPROBE = e2e.FFMPEG, e2e.FFPROBE
 SKILL = ROOT / "skills" / "delivery-video" / "SKILL.md"

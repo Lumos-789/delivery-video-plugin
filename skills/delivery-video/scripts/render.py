@@ -48,6 +48,7 @@ from dv_core import (
     crop_error,
     duration,
     run,
+    video_duration,
     sha256,
     write_text_atomic,
 )
@@ -420,15 +421,17 @@ def cmd_render(build: Path) -> int:
 
 def write_cover(build: Path, final: Path) -> None:
     """cover.png is the frame at 2s. Seeking past the last frame makes ffmpeg write
-    nothing and exit 0, so a video of 2s or shorter is sampled 0.1s before its end."""
-    length = duration(final)
-    at = "2" if length > 2 else f"{length - 0.1:.3f}"
+    nothing and exit 0, so a video of 2s or shorter is sampled 0.1s before its end;
+    the loudnorm pass stretches the audio past the video, so the video track's own
+    length decides."""
+    video_s = video_duration(final)
+    at = "2" if video_s > 2 else f"{video_s - 0.1:.3f}"
     cover = build / "cover.png"
     cover.unlink(missing_ok=True)
     run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-ss", at, "-i", str(final),
          "-frames:v", "1", str(cover)])
     if not cover.is_file() or cover.stat().st_size == 0:
-        raise RenderError(f"no cover frame could be taken from {final} ({length:.3f}s)")
+        raise RenderError(f"no cover frame could be taken from {final} ({video_s:.3f}s)")
 
 
 def card_intervals(timeline_path: Path) -> list[dict]:

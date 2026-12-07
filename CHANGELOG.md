@@ -39,7 +39,10 @@ Behavior changes to know before upgrading:
   score=100` with no cover, or with the cover of the previous, longer render. Such
   a video now contributes its frame from 0.1s before its end, the old cover is
   removed before the new one is taken, and a render whose cover frame cannot be
-  extracted fails instead of succeeding.
+  extracted fails instead of succeeding. Which side of 2s a video is on is decided
+  by the video track's own length, not the container's: the loudnorm pass stretches
+  the audio past the video's end, and by the container length a video track of
+  exactly 2.000s was sent to the 2s seek, where no frame lives, and failed.
 - A directory `render.py` cannot write into is a `FAIL:` line on every path. With a
   read-only `quality_gate/`, `render.py gate` and `render.py render` both ended in
   a traceback — the render after the whole video had been rendered — and a
@@ -96,19 +99,36 @@ Behavior changes to know before upgrading:
   status is not 'pass'` or `feedback report has no 'actual' segment`; and `shot
   must be a relative path`. That last line now rejects a `shot` with any control
   character up front; only a NUL used to crash, and the rest went on to `missing or
-  empty recording`. In `verify_delivery.py` a lone surrogate left anywhere else in
-  `episode.json` or `feedback.json` is the usual sha256-mismatch line now. The same
-  hash names the narration cache, so a narration text holding a lone surrogate no
-  longer stops preflight and `render.py` with a traceback at the cache key: edge-tts
-  refuses the text before it connects, and the line is `narration synthesis failed
-  for <id>`. Not covered: a FAIL line that itself has to carry a lone surrogate still
-  cannot be printed and ends in a traceback — a segment `id` that holds one in
-  `verify_delivery.py`, or such a voice in preflight, where the edge-tts message
-  repeats it.
+  empty recording`. In `verify_delivery.py` a lone surrogate anywhere in
+  `episode.json` or `feedback.json` is named by file and position when the file is
+  read; an earlier take of this change left them as the usual sha256-mismatch
+  line, but a voice, label or segment `id` holding one sailed through that check
+  and crashed later, so the readers refuse the whole file instead (see the next
+  entry). The same holds for an `episode.json` that is not valid UTF-8 at all.
+- Every entry point refuses an `episode.json` or `feedback.json` whose bytes are
+  not valid UTF-8 or that holds a lone surrogate (`\ud800`-style escapes decode to
+  one), with a single `FAIL:` line that names the file and where the text sits.
+  These bytes used to end in a traceback at every one of the three entry points,
+  and in the nastiest form the damage was done first: a `label` or `case` holding a
+  lone surrogate passed preflight, rendered every clip, replaced the artifact and
+  only then died writing `timeline.json`, leaving a `timeline.json.tmp` and an
+  artifact that no longer matched the old report. A `voice` with a lone surrogate
+  reached the synthesis call and its error echoed back into a `FAIL:` line that
+  could not be printed. A path field in a bound report (`timeline.json` binding, a
+  take name, a reviewed frame, the feedback markdown name) holding a NUL crashed
+  `verify_delivery.py` at the path call. And a `FAIL:` line that itself has to
+  carry a lone surrogate — a demo-stage evidence self-check id, for instance —
+  still ended in a traceback at the `print`. FAIL and WARN lines now escape the
+  characters they cannot print (`\ud800` form) instead of failing, and the check
+  that a path stays inside the build rejects control characters up front.
+- `tests/test_e2e.py` is split by theme into `test_e2e` (render) and
+  `test_e2e_verify` (verification) over a shared `e2e_common` module, for staying
+  under the project's 800-line file cap; the assertions are unchanged and the two
+  modules share one baseline render per process.
 
 ### Tests
 
-- Tests grew from 172 to 228. New files: `test_gate_real` (a truncated, a
+- Tests grew from 172 to 239. New files: `test_gate_real` (a truncated, a
   too-quiet and a silent-tail file against real ffmpeg), `test_evidence_rules`
   (evidence sha256, evidence duration and the interval against the real take, in
   preflight and in verify), `test_render_output` (subtitle clock, normalized
@@ -121,14 +141,21 @@ Behavior changes to know before upgrading:
   `test_preflight` gains the missing-tool and slug-character cases;
   `test_render` gains the `--help` line; `test_plugin.mjs` gains the payload
   check. `tests/check_deps.py` is the dependency check `npm test` runs first.
-  The malformed-input cases are covered where they land: `test_evidence_rules`
+  Later rounds added `test_malformed_inputs` (episode bytes that are not UTF-8 or
+  hold a lone surrogate, at the preflight and render entries, and the full render
+  path that once died writing `timeline.json`) and, in `test_feedback_binding`,
+  the same bytes at the verify entry, a FAIL line that carries a lone surrogate,
+  and NUL bytes in the path fields of a bound report. The render-cover cases now
+  cover the video-track lengths on both sides of 2s. The end-to-end render and
+  verification cases live in `test_e2e` and `test_e2e_verify` over the shared
+  `e2e_common` module. The malformed-input cases otherwise land where they fit:
+  `test_evidence_rules`
   (a non-string evidence `kind` in preflight, in render and in the evidence check
   verify reuses), `test_e2e` (the same `kind` and a `shot` with a NUL byte or a lone
   surrogate at the `verify_delivery.py` entry), `test_episode` (the characters a
   `shot` may not hold), `test_core` (the content hash of a lone surrogate, and its
   unchanged bytes without one), `test_feedback_binding` (wrongly typed `artifact`,
-  `gate` and `segments` blocks in `feedback.json`, and a lone surrogate in
-  `feedback.json` or elsewhere in `episode.json` at the verify entry),
+  `gate` and `segments` blocks in `feedback.json`),
   `test_preflight` (an installed `edge-tts` that does
   not import, at both entry points) and `test_tts` (the same at the synthesis
   call). Each new assertion was checked against a mutant of the code it guards.

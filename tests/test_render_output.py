@@ -19,7 +19,7 @@ SCRIPTS = ROOT / "skills" / "delivery-video" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import render  # noqa: E402
-import test_e2e as e2e  # noqa: E402
+import e2e_common as e2e  # noqa: E402
 
 FFMPEG, FFPROBE = e2e.FFMPEG, e2e.FFPROBE
 CHIP_ROW = 34
@@ -273,7 +273,7 @@ class RenderedOutputTests(unittest.TestCase):
         final = build / "screen_demo.mp4"
         near_end = self.root / "cover-near-the-end.png"
         e2e.ffmpeg("-nostdin", "-y", "-v", "error",
-                   "-ss", f"{render.duration(final) - 0.1:.3f}", "-i", str(final),
+                   "-ss", f"{render.video_duration(final) - 0.1:.3f}", "-i", str(final),
                    "-frames:v", "1", str(near_end))
         from PIL import Image
         with Image.open(build / "cover.png") as cover:
@@ -288,7 +288,7 @@ class RenderedOutputTests(unittest.TestCase):
                    "-t", "1.4", "-an", "-c:v", "copy", str(short))
         self.assertTrue((build / "cover.png").is_file())
 
-        with mock.patch.object(render, "duration", return_value=2.0):
+        with mock.patch.object(render, "video_duration", return_value=2.0):
             with self.assertRaisesRegex(render.RenderError, "no cover frame"):
                 render.write_cover(build, short)
 

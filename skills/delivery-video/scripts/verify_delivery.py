@@ -27,6 +27,8 @@ from dv_core import (
     DIMENSIONS,
     RenderError,
     content_sha256,
+    lone_surrogate_at,
+    printable,
     run_json,
     sha256,
 )
@@ -52,15 +54,31 @@ def parse_fps(value: str) -> float:
 
 def load_json(path: Path) -> object:
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+        text = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise RenderError(f"{path.name} is not valid UTF-8: {exc}") from exc
+    except OSError as exc:
         raise RenderError(f"invalid JSON in {path}: {exc}") from exc
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise RenderError(f"invalid JSON in {path}: {exc}") from exc
+    hit = lone_surrogate_at(data)
+    if hit:
+        raise RenderError(
+            f"{path.name} contains a lone surrogate escape ({hit}); "
+            "write that text without \\ud800-style escapes")
+    return data
 
 
 def bound_path(build: Path, name: object, fallback: str, errors: list[str], label: str):
     """Resolve a name from a JSON file inside the build, or report it and return None."""
     if not isinstance(name, str) or not name:
         name = fallback
+    if dv_episode.has_unusable_chars(name):
+        errors.append(f"{label} path contains a control character or lone surrogate: "
+                      f"{ascii(name)}")
+        return None
     path = (build / name).resolve()
     try:
         path.relative_to(build)
@@ -257,6 +275,10 @@ def check_feedback_report(build: Path, digest: str, gate: dict) -> list[str]:
         )
     markdown_name = binding.get("markdown")
     if not isinstance(markdown_name, str) or not markdown_name:
+        markdown_name = "feedback.generated.md"
+    if dv_episode.has_unusable_chars(markdown_name):
+        errors.append("feedback markdown path contains a control character or lone "
+                      f"surrogate: {ascii(markdown_name)}")
         markdown_name = "feedback.generated.md"
     markdown_path = (build / markdown_name).resolve()
     try:
@@ -486,9 +508,9 @@ def main() -> int:
 
     shot_count = check_shot_evidence(build, errors, warnings)
     for notice in notices:
-        print(f"NOTE: {notice}")
+        print(f"NOTE: {printable(notice)}")
     for warning in warnings:
-        print(f"WARN: {warning}")
+        print(f"WARN: {printable(warning)}")
     if errors:
         return fail(errors, [])
     score = (gate.get("score") or {}).get("total")
@@ -502,9 +524,9 @@ def main() -> int:
 
 def fail(errors: list[str], warnings: list[str]) -> int:
     for warning in warnings:
-        print(f"WARN: {warning}")
+        print(f"WARN: {printable(warning)}")
     for error in errors:
-        print(f"FAIL: {error}")
+        print(f"FAIL: {printable(error)}")
     print(f"DELIVERY=FAIL issues={len(errors)}")
     return 1
 

@@ -238,7 +238,108 @@ class FeedbackReportBindingTests(unittest.TestCase):
         edit(payload)
         path.write_text(json.dumps(payload, ensure_ascii=True), encoding="utf-8")
 
-    def test_a_lone_surrogate_in_the_feedback_report_is_an_edit_not_a_traceback(self):
+    def edit_json(self, path: Path, change) -> None:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        change(payload)
+        path.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
+
+    def test_an_episode_that_is_not_valid_utf8_is_a_fail_line(self):
+        build = self.copy_build("episode-invalid-utf8")
+        (build / "episode.json").write_bytes(b'{"voice": "\xff\xfe"}')
+
+        code, output = self.run_verify(build)
+
+        self.assertEqual(code, 1, output)
+        self.assertIn("FAIL: episode.json is not valid UTF-8", output)
+        self.assertIn("DELIVERY=FAIL", output)
+        self.assertNotIn("Traceback", output)
+
+    def test_a_feedback_report_that_is_not_valid_utf8_is_a_fail_line(self):
+        build = self.copy_build("feedback-invalid-utf8")
+        (build / "feedback.json").write_bytes(b'{"artifact": "\xff"}')
+
+        code, output = self.run_verify(build)
+
+        self.assertEqual(code, 1, output)
+        self.assertIn("FAIL: feedback.json is not valid UTF-8", output)
+        self.assertIn("DELIVERY=FAIL", output)
+        self.assertNotIn("Traceback", output)
+
+    def test_a_lone_surrogate_segment_id_is_a_fail_line_not_a_traceback(self):
+        """A lone surrogate in the id used to kill the second FAIL line's print."""
+        build = self.copy_build("lone-surrogate-id")
+        self.write_with_a_lone_surrogate(
+            build / "episode.json",
+            lambda episode: episode["segments"][0].__setitem__("id", "01\ud800repro"))
+
+        code, output = self.run_verify(build)
+
+        self.assertEqual(code, 1, output)
+        self.assertIn("FAIL: episode.json contains a lone surrogate escape "
+                      "(segments[0].id)", output)
+        self.assertIn("DELIVERY=FAIL", output)
+        self.assertNotIn("Traceback", output)
+
+    def test_a_fail_line_carrying_a_lone_surrogate_still_prints(self):
+        build = self.copy_build("lone-surrogate-fail-line")
+        (build / "screen_demo.evidence.json").write_text(json.dumps({
+            "kind": "demo-stage-recording", "status": "passed",
+            "checks": [{"id": "stage\ud800", "passed": False}],
+            "capture": {"headless": True, "window_visible": False},
+            "video": {"sha256": verify.sha256(build / "screen_demo.mp4"),
+                      "fps": 30, "frames": 60, "duration_s": 2.0},
+        }, ensure_ascii=True), encoding="utf-8")
+
+        code, output = self.run_verify(build)
+
+        self.assertEqual(code, 1, output)
+        self.assertIn("FAIL: 01-repro: demo-stage self-checks failed: stage\\ud800", output)
+        self.assertIn("DELIVERY=FAIL", output)
+        self.assertNotIn("Traceback", output)
+
+    def test_a_nul_in_a_bound_path_is_a_fail_line_not_a_traceback(self):
+        def change_take(build: Path) -> None:
+            path = build / "timeline.json"
+            self.edit_json(path, lambda timeline: timeline[0].__setitem__(
+                "source", "screen_demo\x00.mp4"))
+            self.edit_json(build / "quality_gate" / "report.json",
+                           lambda report: report["timeline"].__setitem__(
+                               "sha256", verify.sha256(path)))
+
+        cases = (
+            ("timeline", lambda build: self.edit_json(
+                build / "quality_gate" / "report.json",
+                lambda report: report["timeline"].__setitem__("file", "timeline\x00.json")),
+             "FAIL: timeline path contains a control character or lone surrogate: "
+             "'timeline\\x00.json'"),
+            ("take", change_take,
+             "FAIL: take path contains a control character or lone surrogate: "
+             "'screen_demo\\x00.mp4'"),
+            ("reviewed-frame", lambda build: self.edit_json(
+                build / "visual-critic.json",
+                lambda critic: critic["reviewed_frames"].append(
+                    {"time_s": 0.5, "frame": "review/frames/x\x00.png"})),
+             "FAIL: reviewed frame path contains a control character or lone surrogate: "
+             "'review/frames/x\\x00.png'"),
+            ("feedback-markdown", lambda build: self.edit_json(
+                build / "quality_gate" / "report.json",
+                lambda report: report["feedback"].__setitem__("markdown", "feedback\x00.md")),
+             "FAIL: feedback markdown path contains a control character or lone surrogate: "
+             "'feedback\\x00.md'"),
+        )
+        for name, change, message in cases:
+            with self.subTest(path=name):
+                build = self.copy_build(f"nul-path-{name}")
+                change(build)
+
+                code, output = self.run_verify(build)
+
+                self.assertEqual(code, 1, output)
+                self.assertIn(message, output)
+                self.assertIn("DELIVERY=FAIL", output)
+                self.assertNotIn("Traceback", output)
+
+    def test_a_lone_surrogate_in_the_feedback_report_is_a_fail_line_not_a_traceback(self):
         build = self.copy_build("lone-surrogate-feedback")
         self.write_with_a_lone_surrogate(
             build / "feedback.json",
@@ -248,12 +349,12 @@ class FeedbackReportBindingTests(unittest.TestCase):
         code, output = self.run_verify(build)
 
         self.assertEqual(code, 1, output)
-        self.assertIn("FAIL: feedback report content was edited after rendering", output)
-        self.assertIn("feedback.json sha256 mismatch", output)
+        self.assertIn("FAIL: feedback.json contains a lone surrogate escape (issue.title)",
+                      output)
         self.assertIn("DELIVERY=FAIL", output)
         self.assertNotIn("Traceback", output)
 
-    def test_a_lone_surrogate_elsewhere_in_the_episode_is_an_edit_not_a_traceback(self):
+    def test_a_lone_surrogate_elsewhere_in_the_episode_is_a_fail_line_not_a_traceback(self):
         build = self.copy_build("lone-surrogate-episode")
         self.write_with_a_lone_surrogate(
             build / "episode.json",
@@ -263,7 +364,7 @@ class FeedbackReportBindingTests(unittest.TestCase):
         code, output = self.run_verify(build)
 
         self.assertEqual(code, 1, output)
-        self.assertIn("FAIL: episode.json was edited after rendering (sha256 mismatch); re-render",
+        self.assertIn("FAIL: episode.json contains a lone surrogate escape (issue.title)",
                       output)
         self.assertIn("DELIVERY=FAIL", output)
         self.assertNotIn("Traceback", output)

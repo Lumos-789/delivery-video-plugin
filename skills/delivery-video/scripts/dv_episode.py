@@ -47,6 +47,7 @@ from dv_core import (
     duration,
     feedback_errors,
     font_path,
+    lone_surrogate_at,
     probe_video,
     sha256,
 )
@@ -154,10 +155,17 @@ def load_episode(path: Path) -> dict:
         raise RenderError(f"missing {path}")
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
+    except UnicodeDecodeError as exc:
+        raise RenderError(f"{path.name} is not valid UTF-8: {exc}") from exc
     except (OSError, json.JSONDecodeError) as exc:
         raise RenderError(f"invalid JSON in {path}: {exc}") from exc
     if not isinstance(data, dict):
         raise RenderError("episode.json must be an object")
+    hit = lone_surrogate_at(data)
+    if hit:
+        raise RenderError(
+            f"{path.name} contains a lone surrogate escape ({hit}); "
+            "write that text without \\ud800-style escapes")
     return data
 
 
