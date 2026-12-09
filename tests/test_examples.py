@@ -88,7 +88,7 @@ class ExampleRecipeTests(unittest.TestCase):
     def take(self, name: str, seconds: int) -> Path:
         path = self.takes / f"{Path(name).stem}-{seconds}.mp4"
         if not path.is_file():
-            e2e.ffmpeg("-f", "lavfi", "-i", f"color=c=steelblue:s=1920x1080:r=30:d={seconds}",
+            e2e.ffmpeg("-f", "lavfi", "-i", f"testsrc2=s=1920x1080:r=30:d={seconds}",
                        "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(path))
         return path
 

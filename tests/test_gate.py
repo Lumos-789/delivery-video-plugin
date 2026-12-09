@@ -73,9 +73,10 @@ class QualityGateDetectTests(unittest.TestCase):
             if "-xerror" in args:
                 return types.SimpleNamespace(returncode=decode[0], stdout="", stderr=decode[1])
             joined = " ".join(args)
-            for token, log in detect_logs.items():
-                if token in joined:
-                    return types.SimpleNamespace(returncode=0, stdout="", stderr=log)
+            matched_logs = [log for token, log in detect_logs.items() if token in joined]
+            if matched_logs:
+                return types.SimpleNamespace(returncode=0, stdout="",
+                                             stderr="\n".join(m for m in matched_logs if m))
             if "loudnorm" in joined:
                 return types.SimpleNamespace(returncode=0 if loudnorm_ok else 1, stdout="",
                                              stderr=loudnorm if loudnorm_ok else "boom")

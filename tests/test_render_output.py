@@ -225,10 +225,13 @@ class RenderedOutputTests(unittest.TestCase):
         readonly = self.copy("screen_demo-readonly-gate")
         gate = readonly / "quality_gate"
         report = (gate / "report.json").read_bytes()
+        ro_attach = readonly / "readonly_attach"
+        ro_attach.mkdir()
         gate.chmod(0o555)
+        ro_attach.chmod(0o555)
         try:
             code, output = e2e.run(str(SCRIPTS / "render.py"), "gate", "--video",
-                                   str(readonly / "screen_demo.mp4"), "--work", str(gate))
+                                   str(readonly / "screen_demo.mp4"), "--work", str(ro_attach))
             self.assertEqual(output.strip(), self.assert_clean_fail(code, output))
 
             code, output = e2e.run(str(SCRIPTS / "render.py"), "render", str(readonly))
@@ -236,6 +239,7 @@ class RenderedOutputTests(unittest.TestCase):
             self.assertEqual((gate / "report.json").read_bytes(), report)
         finally:
             gate.chmod(0o755)
+            ro_attach.chmod(0o755)
 
         fresh = self.copy("screen_demo-readonly-root")
         for folder in ("clips", "review", "quality_gate"):

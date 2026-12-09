@@ -8,9 +8,9 @@ Runs everything render.py checks before its first frame. The episode structure
 reported first and all at once; then the outputs the render would write are checked
 against the takes, every narration is synthesized (cached by content) and the timing
 plan printed: narration and footage length and the speed per segment, the video's
-total length and its card share. PREFLIGHT=PASS therefore means render.py will not
-stop on any rule preflight checks; a truncated recording is only discovered while
-its frames are read. This script additionally holds the build-directory naming
+total length and its card share. It also pre-scans each shot slice for black/static
+frames so B101/T301/T304 risks surface before rendering (pass --no-motion-check to
+skip the slice scan). This script additionally holds the build-directory naming
 convention. FAIL means fix the material, not the thresholds.
 """
 
@@ -26,7 +26,7 @@ import argparse
 
 from dv_core import BUILD_NAME, RenderError, printable
 from dv_episode import validate
-from dv_plan import describe, prepare, problems, retime_notice, summary
+from dv_plan import describe, predict_gate_risks, prepare, problems, retime_notice, summary
 
 
 def finish(errors: list[str], warnings: list[str]) -> int:
@@ -44,6 +44,11 @@ def finish(errors: list[str], warnings: list[str]) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path, help="screen_demo[-<slug>] build directory")
+    parser.add_argument(
+        "--no-motion-check",
+        action="store_true",
+        help="skip per-shot black/static frame pre-scan",
+    )
     args = parser.parse_args()
 
     build_path = args.build.expanduser()
@@ -73,7 +78,13 @@ def main() -> int:
             warnings.append(f"{notice}; render.py calls it out again and it is disclosed "
                             "in the generated note")
     print(f"PLAN {summary(planned)}")
-    return finish(problems(planned), report.warnings + warnings)
+    plan_errors = problems(planned)
+    if not plan_errors and not args.no_motion_check:
+        try:
+            warnings.extend(predict_gate_risks(planned))
+        except RenderError as exc:
+            return finish([str(exc)], report.warnings + warnings)
+    return finish(plan_errors, report.warnings + warnings)
 
 
 if __name__ == "__main__":

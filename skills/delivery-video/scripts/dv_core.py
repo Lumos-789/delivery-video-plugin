@@ -7,6 +7,7 @@ import glob
 import hashlib
 import importlib.metadata
 import json
+import math
 import os
 import re
 import shutil
@@ -168,6 +169,82 @@ def lone_surrogate_at(value: object, where: str = "") -> str | None:
 def printable(text: str) -> str:
     """A FAIL line must survive whatever characters the material carried."""
     return text.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
+def is_finite_number(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def load_json_safe(path: Path, *, reject_surrogates: bool = True) -> object:
+    """Read and parse a JSON file, turning encoding, syntax, depth and surrogate
+    errors into clean RenderErrors instead of raw tracebacks."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise RenderError(f"{path.name} is not valid UTF-8: {exc}") from exc
+    except OSError as exc:
+        raise RenderError(f"invalid JSON in {path}: {exc}") from exc
+    try:
+        data = json.loads(text)
+        hit = lone_surrogate_at(data) if reject_surrogates else None
+    except RecursionError as exc:
+        raise RenderError(f"{path.name} is nested too deep to read") from exc
+    except json.JSONDecodeError as exc:
+        raise RenderError(f"invalid JSON in {path}: {exc}") from exc
+    if hit:
+        raise RenderError(
+            f"{path.name} contains a lone surrogate escape ({hit}); "
+            "write that text without \\ud800-style escapes")
+    return data
+
+
+def parse_fps(value: object) -> float | None:
+    """Parse an ffprobe rational frame rate like '30/1'; returns None if invalid."""
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    num, _, den = text.partition("/")
+    try:
+        numerator = float(num)
+        divisor = float(den) if den else 1.0
+        if not (math.isfinite(numerator) and math.isfinite(divisor)) or divisor <= 0:
+            return None
+        fps = numerator / divisor
+    except ValueError:
+        return None
+    return fps if math.isfinite(fps) and fps >= 0 else None
+
+
+def check_media_streams(streams: list) -> tuple[dict | None, dict | None, dict, list[dict], list[dict]]:
+    """Single source of truth for h264/1080p30/aac stream checks shared by gate and verify."""
+    hard: list[dict] = []
+    warnings: list[dict] = []
+    spec: dict = {}
+    video_stream = next((s for s in streams if s.get("codec_type") == "video"), None)
+    audio_stream = next((s for s in streams if s.get("codec_type") == "audio"), None)
+    if video_stream is None:
+        hard.append({"code": "M100", "message": "no video stream"})
+    else:
+        wh = (video_stream.get("width"), video_stream.get("height"))
+        if wh != (W, H):
+            hard.append({"code": "M101", "message": f"resolution {wh}, expected {(W, H)}"})
+        fps = parse_fps(video_stream.get("avg_frame_rate"))
+        if fps is None:
+            hard.append({"code": "M102", "message": f"invalid frame rate: {video_stream.get('avg_frame_rate')}"})
+            fps = 0.0
+        elif abs(fps - FPS) > 0.01:
+            hard.append({"code": "M102", "message": f"frame rate {fps:.3f}, expected {FPS}"})
+        if video_stream.get("codec_name") != "h264":
+            hard.append({"code": "M103", "message": f"codec {video_stream.get('codec_name')}, expected h264"})
+        spec = {"wh": list(wh), "fps": round(fps, 3), "codec": video_stream.get("codec_name")}
+    if audio_stream is None:
+        hard.append({"code": "E101", "message": "no audio stream: render with narration"})
+    elif audio_stream.get("codec_name") != "aac":
+        warnings.append({"code": "E102",
+                         "message": f"audio codec {audio_stream.get('codec_name')}, expected aac"})
+    return video_stream, audio_stream, spec, hard, warnings
 
 
 def run(args: list[str]) -> str:
@@ -390,8 +467,11 @@ def feedback_errors(episode: dict, segments: list) -> list[str]:
         return errors
     issue = episode.get("issue")
     if intent == "delivery":
-        if issue is not None and not isinstance(issue, dict):
-            errors.append("issue must be an object when present")
+        if issue is not None:
+            errors.append(
+                "issue is only valid when intent is 'feedback'; "
+                "set \"intent\": \"feedback\" or remove issue"
+            )
         for segment in segments:
             if isinstance(segment, dict) and segment.get("phase") is not None:
                 errors.append(

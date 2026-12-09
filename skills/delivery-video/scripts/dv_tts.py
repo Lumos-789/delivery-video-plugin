@@ -8,6 +8,7 @@ deleted by hand.
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import json
 import math
@@ -25,11 +26,14 @@ from dv_core import (
     check_edge_tts_version,
     content_sha256,
     duration,
+    load_json_safe,
 )
 
 BREAK_AFTER = set("。！？；!?;")
 SOFT_BREAK = set("，、,")
 CACHE_KEY_LENGTH = 16
+TTS_MAX_ATTEMPTS = 2
+TTS_RETRY_DELAY_S = 1.5
 
 
 @dataclasses.dataclass
@@ -54,8 +58,8 @@ def cache_files(build: Path, segment_id: str, text: str, voice: str,
 def read_clock(clock: Path, text: str) -> list:
     """Thread a cached word clock through the text; unusable caches fail loud."""
     try:
-        cached = json.loads(clock.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+        cached = load_json_safe(clock, reject_surrogates=True)
+    except RenderError as exc:
         raise RenderError(
             f"corrupt TTS clock cache {clock.name}: {exc}; delete it to re-synthesize"
         ) from exc
@@ -67,37 +71,72 @@ def read_clock(clock: Path, text: str) -> list:
     return align_clock(text, cached["words"])
 
 
+async def _synthesize_once(text: str, voice: str, rate: str) -> tuple[bytes, list]:
+    import edge_tts
+    words, content = [], bytearray()
+    stream = edge_tts.Communicate(text, voice, rate=rate, boundary="WordBoundary")
+    async for chunk in stream.stream():
+        if chunk["type"] == "audio":
+            content.extend(chunk["data"])
+        elif chunk["type"] == "WordBoundary":
+            words.append({"char": chunk["text"],
+                          "start_ms": chunk["offset"] // 10000,
+                          "end_ms": (chunk["offset"] + chunk["duration"]) // 10000})
+    return bytes(content), words
+
+
+def _is_retryable_tts_error(exc: Exception) -> bool:
+    if isinstance(exc, (TimeoutError, ConnectionError)):
+        return True
+    name = type(exc).__name__
+    module = type(exc).__module__
+    if module.startswith("aiohttp") and any(
+        token in name for token in ("Client", "Server", "Timeout", "WS")
+    ):
+        return True
+    if module.startswith("edge_tts") and name in ("WebSocketError", "UnexpectedResponse"):
+        return True
+    return False
+
+
 async def synthesize(segment_id: str, text: str, voice: str,
                      rate: str) -> tuple[bytes, list]:
-    """Call edge-tts; service, network and import failures become a clean RenderError."""
+    """Call edge-tts with one retry on transient network/empty failures;
+    errors become clean RenderErrors."""
     check_edge_tts_version()
-    words, content = [], bytearray()
-    try:
-        import edge_tts
-        stream = edge_tts.Communicate(text, voice, rate=rate, boundary="WordBoundary")
-        async for chunk in stream.stream():
-            if chunk["type"] == "audio":
-                content.extend(chunk["data"])
-            elif chunk["type"] == "WordBoundary":
-                words.append({"char": chunk["text"],
-                              "start_ms": chunk["offset"] // 10000,
-                              "end_ms": (chunk["offset"] + chunk["duration"]) // 10000})
-    except Exception as exc:
-        if isinstance(exc, ImportError):
-            minimum = ".".join(str(part) for part in MIN_EDGE_TTS)
-            hint = ("-- edge-tts is installed but cannot be imported; reinstall it: "
-                    f'pip install --force-reinstall "edge-tts>={minimum}"')
-        else:
-            hint = "-- check the network and the voice, then rerun; finished segments stay cached"
+    last_exc: Exception | None = None
+    for attempt in range(1, TTS_MAX_ATTEMPTS + 1):
+        try:
+            content, words = await _synthesize_once(text, voice, rate)
+        except Exception as exc:
+            if isinstance(exc, ImportError):
+                minimum = ".".join(str(part) for part in MIN_EDGE_TTS)
+                hint = ("-- edge-tts is installed but cannot be imported; reinstall it: "
+                        f'pip install --force-reinstall "edge-tts>={minimum}"')
+                raise RenderError(
+                    f"narration synthesis failed for {segment_id}: {type(exc).__name__}: "
+                    f"{exc} {hint}"
+                ) from exc
+            last_exc = exc
+            if not _is_retryable_tts_error(exc) or attempt >= TTS_MAX_ATTEMPTS:
+                break
+            await asyncio.sleep(TTS_RETRY_DELAY_S)
+            continue
+        if words and content:
+            return content, words
+        last_exc = None
+        if attempt < TTS_MAX_ATTEMPTS:
+            await asyncio.sleep(TTS_RETRY_DELAY_S)
+    if last_exc is not None:
+        hint = "-- check the network and the voice, then rerun; finished segments stay cached"
         raise RenderError(
-            f"narration synthesis failed for {segment_id}: {type(exc).__name__}: {exc} {hint}"
-        ) from exc
-    if not words or not content:
-        raise RenderError(
-            f"narration synthesis failed for {segment_id}: "
-            "no audio or word boundaries came back"
-        )
-    return bytes(content), words
+            f"narration synthesis failed for {segment_id}: {type(last_exc).__name__}: "
+            f"{last_exc} {hint}"
+        ) from last_exc
+    raise RenderError(
+        f"narration synthesis failed for {segment_id}: "
+        "no audio or word boundaries came back"
+    )
 
 
 def write_cache(mp3: Path, clock: Path, audio: bytes, record: dict) -> None:

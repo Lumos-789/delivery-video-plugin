@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { apply, inject, name } from "../index.js";
+import { apply, inject, name, parseSkill } from "../index.js";
 
 // What `npm pack` takes from `files`: an entry naming a directory takes everything
 // below it, whatever the ignore files say; anything else is a glob.
@@ -169,4 +169,16 @@ test("the package ships the scripts without their bytecode caches", () => {
   for (const path of sources) {
     assert.equal(shipped(files, path), true, path);
   }
+});
+
+test("user-invocable frontmatter flag keeps literal boolean semantics", () => {
+  const omitted = parseSkill("---\nname: demo\ndescription: desc\n---\nbody\n");
+  const enabled = parseSkill("---\nname: demo\ndescription: desc\nuser-invocable: true\n---\nbody\n");
+  const disabled = parseSkill("---\nname: demo\ndescription: desc\nuser-invocable: false\n---\nbody\n");
+  const noModel = parseSkill("---\nname: demo\ndescription: desc\ndisable-model-invocation: true\n---\nbody\n");
+
+  assert.equal(omitted.invocation.userInvocable, true);
+  assert.equal(enabled.invocation.userInvocable, true);
+  assert.equal(disabled.invocation.userInvocable, false);
+  assert.equal(noModel.invocation.modelInvocable, false);
 });

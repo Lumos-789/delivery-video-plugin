@@ -51,11 +51,10 @@ function readFlag(value, field) {
   throw new Error(`delivery-video: ${field} must be a boolean`);
 }
 
-function loadSkill() {
-  const source = readFileSync(skillPath, "utf8");
+export function parseSkill(source, sourcePath = skillPath, baseRoot = skillRoot) {
   const { header, body } = parseFrontmatter(source);
   if (typeof header.name !== "string" || typeof header.description !== "string") {
-    throw new Error(`delivery-video: invalid skill metadata in ${skillPath}`);
+    throw new Error(`delivery-video: invalid skill metadata in ${sourcePath}`);
   }
   return {
     name: header.name,
@@ -64,13 +63,19 @@ function loadSkill() {
     ...(header.metadata && typeof header.metadata === "object" ? { metadata: header.metadata } : {}),
     invocation: {
       modelInvocable: !readFlag(header["disable-model-invocation"], "disable-model-invocation"),
-      userInvocable: !readFlag(header["user-invocable"], "user-invocable"),
+      userInvocable: header["user-invocable"] === undefined
+        ? true
+        : readFlag(header["user-invocable"], "user-invocable"),
     },
     source: "bundled",
-    path: skillPath,
+    path: sourcePath,
     content: body,
-    resourceBase: { kind: "directory", path: skillRoot },
+    resourceBase: { kind: "directory", path: baseRoot },
   };
+}
+
+function loadSkill() {
+  return parseSkill(readFileSync(skillPath, "utf8"));
 }
 
 const skill = loadSkill();

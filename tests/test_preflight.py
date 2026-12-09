@@ -53,14 +53,16 @@ class PreflightBuildTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def make_build(self, name: str, resolution: str = "1280x720",
-                   seconds: float = 2.0) -> Path:
+                   seconds: float = 2.0, static: bool = False) -> Path:
         build = self.root / name
         build.mkdir()
         shot = build / "stage.mp4"
+        source_gen = (f"color=c=steelblue:s={resolution}:r=30:d={seconds}" if static
+                      else f"testsrc2=s={resolution}:r=30:d={seconds}")
         subprocess.run(
             [FFMPEG, "-nostdin", "-y", "-v", "error", "-f", "lavfi",
-             "-i", f"color=c=steelblue:s={resolution}:r=30:d={seconds}",
-             "-c:v", "libx264", "-pix_fmt", "yuv420p", str(shot)],
+             "-i", source_gen,
+             "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(shot)],
             check=True, stdin=subprocess.DEVNULL,
         )
         (build / "stage.evidence.json").write_text(

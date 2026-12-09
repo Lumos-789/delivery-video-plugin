@@ -47,6 +47,9 @@ from dv_core import (
     content_sha256,
     crop_error,
     duration,
+    is_finite_number,
+    load_json_safe,
+    printable,
     run,
     video_duration,
     sha256,
@@ -68,7 +71,7 @@ from dv_tts import group_lines
 
 
 def segment_filter(crop: list[int] | None, layout: str, speed: float,
-                   seconds: float) -> str:
+                   _seconds: float | None = None) -> str:
     """Per-segment ffmpeg vf chain.
 
     crop=None shows the whole recording — frame geometry is opt-in only, so a
@@ -166,7 +169,7 @@ def shot_frames(item: Planned, build: Path, feedback: dict | None, layout: str,
         error = crop_error(segment["id"], crop, source.width, source.height)
         if error:
             raise RenderError(error)
-    vf = segment_filter(crop, layout, item.speed, item.seconds)
+    vf = segment_filter(crop, layout, item.speed)
     fonts = load_fonts()
     severity, case = header_chips(item, feedback)
     lines = group_lines(item.narration.chars)
@@ -287,10 +290,21 @@ def loudnorm_finalize(raw: Path, final: Path) -> None:
         capture_output=True, text=True, encoding="utf-8", errors="replace")
     if probe.returncode:
         raise RenderError(f"loudness measurement failed:\n{probe.stderr[-1000:]}")
-    meas = json.loads(probe.stderr[probe.stderr.rindex("{"):probe.stderr.rindex("}") + 1])
-    af = ("loudnorm=I=-14:TP=-1.5:LRA=11:"
-          f"measured_I={meas['input_i']}:measured_TP={meas['input_tp']}:"
-          f"measured_LRA={meas['input_lra']}:measured_thresh={meas['input_thresh']}:linear=true")
+    try:
+        raw_json = probe.stderr[probe.stderr.rindex("{"):probe.stderr.rindex("}") + 1]
+        meas = json.loads(raw_json)
+        values = {key: float(meas[key]) for key in (
+            "input_i", "input_tp", "input_lra", "input_thresh"
+        )}
+        if not all(is_finite_number(v) for v in values.values()):
+            raise ValueError(f"non-finite loudness values: {values}")
+        af = ("loudnorm=I=-14:TP=-1.5:LRA=11:"
+              f"measured_I={meas['input_i']}:measured_TP={meas['input_tp']}:"
+              f"measured_LRA={meas['input_lra']}:measured_thresh={meas['input_thresh']}:linear=true")
+    except (ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
+        raise RenderError(
+            f"loudness measurement returned unusable JSON ({exc}):\n{probe.stderr[-1000:]}"
+        ) from exc
     run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", str(raw), "-af", af,
          "-ar", "44100", "-ac", "2", "-c:a", "aac", "-b:a", "192k", "-c:v", "copy", str(final)])
 
@@ -343,9 +357,9 @@ def clear_stale(build: Path) -> None:
 def cmd_render(build: Path) -> int:
     validation = validate(build)
     for note in validation.notes:
-        print(f"OK {note}", flush=True)
+        print(f"OK {printable(note)}", flush=True)
     for warning in validation.warnings:
-        print(f"WARN: {warning}", flush=True)
+        print(f"WARN: {printable(warning)}", flush=True)
     if validation.errors:
         raise RenderError(
             "preflight failed; fix the material, not the thresholds:\n"
@@ -381,7 +395,7 @@ def cmd_render(build: Path) -> int:
     write_text_atomic(timeline_path, json.dumps(timeline, ensure_ascii=False, indent=2))
     cards = [{"start": item["start"], "end": item["end"]}
              for item in timeline if item["kind"] == "card"]
-    report = quality_gate(final, build / "quality_gate", cards)
+    report = quality_gate(final, build / "quality_gate", cards, timeline=timeline)
     report["episode"] = {"file": "episode.json", "sha256": content_sha256(episode)}
     report["timeline"] = {"file": "timeline.json", "sha256": sha256(timeline_path)}
     if feedback is not None:
@@ -434,18 +448,25 @@ def write_cover(build: Path, final: Path) -> None:
         raise RenderError(f"no cover frame could be taken from {final} ({video_s:.3f}s)")
 
 
-def card_intervals(timeline_path: Path) -> list[dict]:
-    """Card intervals from a rendered timeline, for gating the same mp4 again."""
+def load_timeline(timeline_path: Path) -> list[dict]:
+    """Read a rendered timeline.json for gating the same mp4 again."""
     try:
-        data = json.loads(timeline_path.read_text(encoding="utf-8"))
-    except UnicodeDecodeError as exc:
-        raise RenderError(f"{timeline_path.name} is not valid UTF-8: {exc}") from exc
-    except RecursionError as exc:
-        raise RenderError(f"{timeline_path.name} is nested too deep to read") from exc
-    except (OSError, json.JSONDecodeError) as exc:
-        raise RenderError(f"cannot read timeline {timeline_path}: {exc}") from exc
+        data = load_json_safe(timeline_path, reject_surrogates=False)
+    except RenderError as exc:
+        message = str(exc)
+        if message.startswith(f"invalid JSON in {timeline_path}: "):
+            detail = message[len(f"invalid JSON in {timeline_path}: "):]
+            raise RenderError(f"cannot read timeline {timeline_path}: {detail}") from exc
+        raise
     if not isinstance(data, list):
         raise RenderError(f"timeline must be a JSON array: {timeline_path}")
+    return data
+
+
+def card_intervals(timeline_path: Path, data: list | None = None) -> list[dict]:
+    """Card intervals from a rendered timeline, for gating the same mp4 again."""
+    if data is None:
+        data = load_timeline(timeline_path)
     intervals = []
     for item in data:
         if not isinstance(item, dict) or item.get("kind") != "card":
@@ -457,20 +478,42 @@ def card_intervals(timeline_path: Path) -> list[dict]:
     return intervals
 
 
+def _has_render_bindings(report_path: Path) -> bool:
+    if not report_path.is_file():
+        return False
+    try:
+        existing = load_json_safe(report_path, reject_surrogates=False)
+    except RenderError:
+        return False
+    return isinstance(existing, dict) and any(
+        isinstance(existing.get(key), dict) and existing.get(key)
+        for key in ("episode", "timeline", "delivery", "feedback")
+    )
+
+
 def cmd_gate(video: Path, work: Path, timeline: Path | None = None) -> int:
     check_tools()
     if not video.is_file():
         raise RenderError(f"missing video: {video}")
-    report = quality_gate(video, work, card_intervals(timeline) if timeline else None)
+    target_report = work / "report.json"
+    if _has_render_bindings(target_report):
+        raise RenderError(
+            f"refusing to overwrite render-bound report {target_report}; "
+            "a render.py artifact is already gated by its own render -- "
+            "use a separate --work directory for an attachment gate, or re-render with render.py"
+        )
+    timeline_data = load_timeline(timeline) if timeline else None
+    exempt = card_intervals(timeline, timeline_data) if timeline else None
+    report = quality_gate(video, work, exempt, timeline=timeline_data)
     print(f"GATE={report['status'].upper()} video={video} "
           f"score={report['score']['total']} profile={report['profile']} "
-          f"report={work / 'report.json'}", flush=True)
+          f"report={target_report}", flush=True)
     for failure in report["hard_failures"]:
-        print(f"HARD FAIL {failure['code']}: {failure['message']}", flush=True)
+        print(f"HARD FAIL {failure['code']}: {printable(failure['message'])}", flush=True)
     for warning in report["warnings"]:
-        print(f"WARN {warning['code']}: {warning['message']}", flush=True)
+        print(f"WARN {warning['code']}: {printable(warning['message'])}", flush=True)
     for notice in report["notices"]:
-        print(f"NOTE {notice['code']}: {notice['message']}", flush=True)
+        print(f"NOTE {notice['code']}: {printable(notice['message'])}", flush=True)
     flagged = {failure["code"] for failure in report["hard_failures"]}
     if timeline is None and flagged & {"B101", "T301", "T304", "E301"}:
         print("NOTE: if the flagged span sits inside a title or closing card, pass "
@@ -504,7 +547,7 @@ def main() -> int:
                 else video.with_name("quality_gate-attachment"))
         return cmd_gate(video, work, timeline)
     except (RenderError, OSError) as exc:
-        print(f"FAIL: {exc}", file=sys.stderr, flush=True)
+        print(f"FAIL: {printable(str(exc))}", file=sys.stderr, flush=True)
         return 1
 
 

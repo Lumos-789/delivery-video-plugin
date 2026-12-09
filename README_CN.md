@@ -16,9 +16,9 @@
    `feedback.generated.md`。闸报告同时绑定成片 SHA256、脚本与时间轴、`feedback.json` 字段的归一化哈希
    与 markdown 原始字节哈希，渲染后改动报告内容或删除/篡改 markdown 都会被
    `verify_delivery.py` 拒绝；质量闸规则不变。可从 `examples/feedback-episode.example.json` 复制起步。
-4. **自包含渲染器**——`render.py` 先用 edge-tts 合成全部旁白（按内容缓存，逐字时间钟）并在渲染任何画面之前校验每个片段的时长，再按旁白时长配速（0.3x–3x 变速硬校验，超范围直接失败，绝不自动钳制；0.7x–1.5x 之外会提示并写进说明），绘制标签徽标与逐字高亮字幕，拼接、响度归一到 −14 LUFS，并自动跑内置质量闸。输出：`screen_demo.mp4`（1920×1080、30fps、h264，音轨为 AAC——非 AAC 只会得到闸警告 `E102`，不算失败）、`timeline.json`、`cover.png`、`delivery.generated.md`、`review/` 审片包、`quality_gate/report.json`。
-5. **Fail-loud 检查**——`preflight.py` 跑 `render.py` 首帧之前的检查并打印排片表：先报结构、区间、裁切、录屏证据与旁白 lint，再核对渲染要写的文件不会覆盖素材，然后合成旁白（有缓存）并逐段给出配速、全片时长与卡片占比——所以 `PREFLIGHT=PASS` 意味着渲染能通过预检查过的每一条规则（截断的录屏要到读帧时才会发现）。`render.py` 强制执行同一套校验，有任何错误就拒绝渲染。`verify_delivery.py` 渲染后核验成片、全部闸绑定（脚本、时间轴、素材、自动说明）与视觉复核记录。
-6. **附件闸**——`render.py gate` 对任意 mp4 跑同一套硬检查，贴进工单、群聊或客户渠道之前必须过；本插件渲出的成片已由渲染自带的质量闸过闸，不必再过。
+4. **自包含渲染器**——`render.py` 先用 edge-tts 合成全部旁白（按内容缓存、逐字时间钟，瞬态失败自动重试一次）并在渲染任何画面之前校验每个片段的时长，再按旁白时长配速（0.3x–3x 变速硬校验，超范围直接失败，绝不自动钳制；0.7x–1.5x 之外会提示并写进说明），绘制标签徽标与逐字高亮字幕，拼接、按目标 −14 LUFS / 真峰上限 −1.5 dBTP 做响度归一（高峰值旁白通常落在 −15 LUFS 左右），并自动跑内置质量闸（失败项直接点名所属片段 ID）。输出：`screen_demo.mp4`（1920×1080、30fps、h264，音轨为 AAC——非 AAC 只会得到闸警告 `E102`，不算失败）、`timeline.json`、`cover.png`、`delivery.generated.md`、`review/` 审片包、`quality_gate/report.json`。
+5. **Fail-loud 检查与一次过闸预判**——`preflight.py` 跑 `render.py` 首帧之前的全部检查、打印排片表，并按规划配速预扫每段录屏切片的黑帧与静止风险，在渲染前就预警 `B101`/`T301`/`T304` 并给出建议的动态区间（加 `--no-motion-check` 可跳过）。`render.py` 强制执行同一套校验，有任何错误就拒绝渲染。`verify_delivery.py` 渲染后核验成片、全部闸绑定（脚本、时间轴、素材、自动说明）与视觉复核记录。
+6. **附件闸**——`render.py gate` 对任意 mp4 跑同一套硬检查，贴进工单、群聊或客户渠道之前必须过，且拒绝覆盖已含渲染绑定报告的 `quality_gate/` 目录；本插件渲出的成片已由渲染自带的质量闸过闸，不必再过。
 
 ## 前置依赖
 

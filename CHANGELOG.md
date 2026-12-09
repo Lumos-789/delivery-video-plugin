@@ -1,5 +1,66 @@
 # Changelog
 
+## 1.6.0
+
+Behavior changes to know before upgrading:
+
+- Delivery episodes (without `"intent": "feedback"`) now reject an `issue` block
+  before rendering, matching the existing rejection of `phase` on delivery
+  episodes. Previously, forgetting `"intent": "feedback"` silently rendered a
+  delivery video and omitted `feedback.json`.
+- `render.py gate` refuses to overwrite a directory whose `report.json` already
+  carries render bindings (`episode`, `timeline`, `delivery` or `feedback`),
+  preventing accidental attachment-gate runs from stripping a rendered build's
+  evidence chain. Pass a separate `--work` directory or re-render with
+  `render.py render`.
+- `verify_delivery.py` replaces the misleading `shots=` count on its `DELIVERY=PASS`
+  line with `segments=<total> evidence_checked=<count>`, so window-recorded
+  deliveries no longer report `shots=0`, and aligns its stream-spec `FAIL:`
+  wording with `dv_gate.py` via the shared `check_media_streams` helper.
+
+### First-pass gate readiness & performance
+
+- `preflight.py` now pre-scans each planned shot slice with `blackdetect` and
+  `freezedetect` in parallel (scaled by each segment's planned playback speed)
+  and warns on `B101`/`T301`/`T304` risks before rendering, suggesting moving
+  source ranges when idle spans exist. Pass `--no-motion-check` to skip the slice
+  scan.
+- `dv_gate.py` now maps `B101`/`T301`/`E301` spans back to segment IDs when a
+  timeline is available, so gate failures point directly at the offending segment.
+- `dv_tts.py` retries transient edge-tts network/empty-response failures once
+  (with a 1.5s pause) before failing cleanly, while still failing immediately on
+  import or value errors.
+- Gate checks run concurrently (decode, combined `blackdetect+freezedetect`
+  video pass, `loudnorm`, `silencedetect`), review frame extraction runs in
+  parallel, and `dv_episode.py` caches `ffprobe` / `sha256` per take path.
+
+### Fixes & refactoring
+
+- Quality gate video scans (`B101`, `T301`, `T304`) now run whenever a video
+  stream exists, instead of being skipped when an artifact lacks an audio track.
+- Unified safe JSON loading (`dv_core.load_json_safe`) across `episode.json`,
+  evidence files, `timeline.json`, `verify_delivery.py` and `dv_tts.read_clock`,
+  fixing raw tracebacks on corrupt UTF-8 or deeply nested TTS clock caches.
+- Unified stream specification checks (`dv_core.check_media_streams` and
+  `parse_fps`) between `dv_gate.py` and `verify_delivery.py`; `verify_delivery.py`
+  reads `episode.json` once instead of twice.
+- Rejected non-finite numbers (`NaN`/`Infinity`) for segment `start`, `end`,
+  card `duration`, `evidence` values and critic scores, and rejected booleans in
+  `evidence`.
+- Fixed inverted `user-invocable` frontmatter handling in `index.js` (`true`
+  now keeps `userInvocable: true`).
+- Guarded `render.loudnorm_finalize` and `dv_gate` against missing/malformed
+  loudnorm JSON output and escaped `render.py` `OK`/`WARN`/`FAIL` lines with
+  `printable()`.
+- Expanded `INTERNAL_TERMS` with word-bounded `api`, `database`, `deploy`,
+  `build` to match the skill documentation, and extracted narration lint rules
+  into `dv_lint.py` (keeping `dv_episode.py` under 600 lines).
+- Cleaned up unused `title` in `examples/feedback-episode.example.json`,
+  aligned `feedback_markdown` take fingerprint bullet with `timeline.json`, and
+  trimmed duplicate rules across `SKILL.md` and `references/episode-and-review.md`
+  while adding a concrete 5-dimension visual-critic scoring rubric and accurate
+  loudness-ceiling notes.
+
 ## 1.5.0
 
 Behavior changes to know before upgrading:

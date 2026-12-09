@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
 from pathlib import Path
 
@@ -32,6 +33,11 @@ def caption(number: int, item: dict) -> str:
     return text + f" · {float(item['speed']):.2f}x"
 
 
+def _extract_frame(video: Path, when: float, dest: Path) -> None:
+    run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-ss", f"{when:.3f}",
+         "-i", str(video), "-frames:v", "1", str(dest)])
+
+
 def build_review(build: Path, video: Path, timeline: list, digest: str) -> Path:
     """Write review/frames, review/sheet_*.png and review/critic.draft.json.
 
@@ -46,15 +52,21 @@ def build_review(build: Path, video: Path, timeline: list, digest: str) -> Path:
         stale.unlink()
     for stale in review.glob("sheet_*.png"):
         stale.unlink()
+    jobs: list[tuple[float, Path]] = []
     reviewed = []
     for item in timeline:
+        times = frame_times(item)
         for name in FRAMES:
-            when = frame_times(item)[name]
+            when = times[name]
             path = frames_dir / f"{item['id']}-{name}.png"
-            run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-ss", f"{when:.3f}",
-                 "-i", str(video), "-frames:v", "1", str(path)])
+            jobs.append((when, path))
             reviewed.append({"time_s": round(when, 3), "segment": item["id"],
                              "frame": path.relative_to(build).as_posix()})
+    if jobs:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(jobs))) as pool:
+            futures = [pool.submit(_extract_frame, video, when, path) for when, path in jobs]
+            for future in futures:
+                future.result()
     font = find_font(18)
     for sheet_no, first in enumerate(range(0, len(timeline), ROWS_PER_SHEET), 1):
         rows = timeline[first:first + ROWS_PER_SHEET]
@@ -68,8 +80,8 @@ def build_review(build: Path, video: Path, timeline: list, digest: str) -> Path:
             draw.text((GAP, top), caption(first + row + 1, item), font=font,
                       fill=(190, 206, 230))
             for column, name in enumerate(FRAMES):
-                tile = (Image.open(frames_dir / f"{item['id']}-{name}.png")
-                        .convert("RGB").resize(TILE, Image.LANCZOS))
+                with Image.open(frames_dir / f"{item['id']}-{name}.png") as raw_tile:
+                    tile = raw_tile.convert("RGB").resize(TILE, Image.LANCZOS)
                 sheet.paste(tile, (GAP + column * (TILE[0] + GAP), top + CAPTION_H))
         sheet.save(review / f"sheet_{sheet_no:02d}.png")
     draft = {

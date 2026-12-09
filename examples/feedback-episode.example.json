@@ -1,7 +1,6 @@
 {
   "voice": "zh-CN-YunxiNeural",
   "rate": "+5%",
-  "title": "Bug report - order total stays stale",
   "intent": "feedback",
   "issue": {
     "id": "BUG-123",

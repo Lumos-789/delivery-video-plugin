@@ -6,6 +6,7 @@ prints the plan, render.py refuses to go on while it has a problem."""
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import dataclasses
 from pathlib import Path
 
@@ -19,8 +20,17 @@ from dv_core import (
     sha256,
 )
 from dv_episode import Source, Validation, speed_error
-from dv_gate import card_overrun
+from dv_gate import (
+    BLACK_THRESHOLDS,
+    FREEZE_RATIO_HARD,
+    FREEZE_THRESHOLDS,
+    card_overrun,
+    scan_video_slice,
+)
 from dv_tts import Narration, cache_files, synth
+
+# Only segments with a single clear active window get a concrete start/end suggestion.
+_MIN_ACTIVE_SLICE_S = 0.25
 
 
 @dataclasses.dataclass
@@ -123,6 +133,113 @@ def retime_notice(item: Planned) -> str | None:
         return None
     return (f"{item.segment['id']}: playback {item.speed:.2f}x -- the footage is "
             f"{'fast-forwarded' if item.speed > 1 else 'slowed down'}")
+
+
+def _active_ranges(span: float, bad_spans: list[dict]) -> list[tuple[float, float]]:
+    """Complement of bad spans inside [0, span], sorted by source time."""
+    merged: list[tuple[float, float]] = []
+    for item in sorted(bad_spans, key=lambda s: s["start"]):
+        s = max(0.0, float(item["start"]))
+        e = min(span, float(item["end"]))
+        if e <= s:
+            continue
+        if merged and s <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], e))
+        else:
+            merged.append((s, e))
+    active: list[tuple[float, float]] = []
+    cursor = 0.0
+    for s, e in merged:
+        if s - cursor >= _MIN_ACTIVE_SLICE_S:
+            active.append((cursor, s))
+        cursor = max(cursor, e)
+    if span - cursor >= _MIN_ACTIVE_SLICE_S:
+        active.append((cursor, span))
+    return active
+
+
+def predict_gate_risks(planned: list[Planned]) -> list[str]:
+    """Pre-scan planned shot slices for black/freeze risks that would fail B101/T301/T304
+    after a full render. Runs in parallel across shot segments and returns advisory
+    warnings with concrete source ranges; never blocks preflight on its own because
+    burned subtitles and re-encoding can slightly shift pixel diffs."""
+    shots = [item for item in planned if item.kind == "shot" and item.source is not None
+             and item.speed and not item.problem]
+    if not shots:
+        return []
+
+    def _scan_one(item: Planned) -> tuple[Planned, list[dict], list[dict], str | None]:
+        seg = item.segment
+        blacks, freezes, scan_err = scan_video_slice(
+            item.source.path, float(seg["start"]), float(seg["end"]),
+            seg.get("crop"), speed=item.speed,
+        )
+        return item, blacks, freezes, scan_err
+
+    scanned: list[tuple[Planned, list[dict], list[dict], str | None]] = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(shots))) as pool:
+        futures = [pool.submit(_scan_one, item) for item in shots]
+        for future in futures:
+            scanned.append(future.result())
+
+    warnings: list[str] = []
+    black_hard = BLACK_THRESHOLDS[0]
+    freeze_hard = FREEZE_THRESHOLDS[0]
+    total_footage = sum(item.seconds for item in shots)
+    projected_freeze_s = 0.0
+
+    for item, blacks, freezes, scan_err in scanned:
+        seg = item.segment
+        seg_id = seg["id"]
+        if scan_err:
+            warnings.append(
+                f"{seg_id}: preflight motion pre-scan could not inspect this slice "
+                f"({scan_err}); render may fail while reading frames"
+            )
+            continue
+        src_start = float(seg["start"])
+        span = float(seg["end"]) - src_start
+        speed = item.speed
+
+        if blacks:
+            worst = max(blacks, key=lambda s: s["end"] - s["start"])
+            rendered_s = (worst["end"] - worst["start"]) / speed
+            if rendered_s >= black_hard:
+                warnings.append(
+                    f"{seg_id}: gate risk B101 -- black frames at source "
+                    f"{src_start + worst['start']:.2f}-{src_start + worst['end']:.2f}s "
+                    f"(~{rendered_s:.1f}s rendered >= {black_hard:g}s); trim or re-record"
+                )
+
+        if freezes:
+            rendered_lengths = [(s["end"] - s["start"]) / speed for s in freezes]
+            seg_freeze_s = sum(rendered_lengths)
+            projected_freeze_s += seg_freeze_s
+            worst = max(freezes, key=lambda s: s["end"] - s["start"])
+            worst_rendered = (worst["end"] - worst["start"]) / speed
+            if worst_rendered >= freeze_hard:
+                active = _active_ranges(span, freezes)
+                if active:
+                    best = max(active, key=lambda pair: pair[1] - pair[0])
+                    hint = (f"try trimming to moving range "
+                            f"{src_start + best[0]:.2f}-{src_start + best[1]:.2f}s "
+                            "(or split / close on a card)")
+                else:
+                    hint = ("the whole range is static -- keep the page moving, keep the shot "
+                            "under 2s, or close on a kind='card' segment")
+                warnings.append(
+                    f"{seg_id}: gate risk T301 -- static frames at source "
+                    f"{src_start + worst['start']:.2f}-{src_start + worst['end']:.2f}s "
+                    f"(~{worst_rendered:.1f}s rendered >= {freeze_hard:g}s at {speed:.2f}x); {hint}"
+                )
+
+    if total_footage > 0 and projected_freeze_s / total_footage >= FREEZE_RATIO_HARD:
+        warnings.append(
+            f"gate risk T304 -- static frames cover ~{projected_freeze_s / total_footage:.0%} "
+            f"of planned footage (~{projected_freeze_s:.1f}s of {total_footage:.1f}s, "
+            f"gate fails at {FREEZE_RATIO_HARD:.0%}); trim idle spans or close on a card"
+        )
+    return warnings
 
 
 def describe(item: Planned) -> str:

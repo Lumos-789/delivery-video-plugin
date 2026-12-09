@@ -25,9 +25,12 @@ from dv_core import (
     CRITIC_MIN_SCORE,
     DEMO_STAGE_KIND,
     DIMENSIONS,
+    PROFILE,
     RenderError,
+    check_media_streams,
     content_sha256,
-    lone_surrogate_at,
+    is_finite_number,
+    load_json_safe,
     printable,
     run_json,
     sha256,
@@ -44,33 +47,8 @@ def probe(path: Path) -> dict:
     ])
 
 
-def parse_fps(value: str) -> float:
-    numerator, _, denominator = value.partition("/")
-    divisor = float(denominator or 1)
-    if divisor == 0:
-        raise RenderError(f"invalid frame rate: {value}")
-    return float(numerator) / divisor
-
-
 def load_json(path: Path) -> object:
-    try:
-        text = path.read_text(encoding="utf-8")
-    except UnicodeDecodeError as exc:
-        raise RenderError(f"{path.name} is not valid UTF-8: {exc}") from exc
-    except OSError as exc:
-        raise RenderError(f"invalid JSON in {path}: {exc}") from exc
-    try:
-        data = json.loads(text)
-        hit = lone_surrogate_at(data)
-    except RecursionError as exc:
-        raise RenderError(f"{path.name} is nested too deep to read") from exc
-    except json.JSONDecodeError as exc:
-        raise RenderError(f"invalid JSON in {path}: {exc}") from exc
-    if hit:
-        raise RenderError(
-            f"{path.name} contains a lone surrogate escape ({hit}); "
-            "write that text without \\ud800-style escapes")
-    return data
+    return load_json_safe(path, reject_surrogates=True)
 
 
 def bound_path(build: Path, name: object, fallback: str, errors: list[str], label: str):
@@ -110,16 +88,20 @@ def check_shot(prefix: str, shot: Path, evidence_path: Path, errors: list[str]) 
     errors.extend(report.errors)
 
 
-def check_shot_evidence(build: Path, errors: list[str], warnings: list[str]) -> int:
+def check_shot_evidence(build: Path, errors: list[str], warnings: list[str],
+                        episode: object = None, episode_loaded: bool = False) -> int:
     """Per-shot evidence check: browser/stage shots need a matching evidence file."""
-    episode_path = build / "episode.json"
-    if not episode_path.is_file():
-        errors.append(f"missing {episode_path}")
-        return 0
-    try:
-        episode = load_json(episode_path)
-    except RenderError as exc:
-        errors.append(str(exc))
+    if not episode_loaded:
+        episode_path = build / "episode.json"
+        if not episode_path.is_file():
+            errors.append(f"missing {episode_path}")
+            return 0
+        try:
+            episode = load_json(episode_path)
+        except RenderError as exc:
+            errors.append(str(exc))
+            return 0
+    if episode is None:
         return 0
     segments = episode.get("segments") if isinstance(episode, dict) else None
     if not isinstance(segments, list) or not segments:
@@ -339,8 +321,7 @@ def check_critic(build: Path, digest: str, timeline: object, length: float,
     dimensions = critic.get("dimensions")
     for name in DIMENSIONS:
         score = dimensions.get(name) if isinstance(dimensions, dict) else None
-        if isinstance(score, bool) or not isinstance(score, (int, float)) \
-                or not 0 <= score <= 1:
+        if not is_finite_number(score) or not 0 <= score <= 1:
             errors.append(f"visual critic dimension {name} is not scored (a 0..1 number)")
         elif score < CRITIC_MIN_SCORE:
             errors.append(
@@ -358,7 +339,7 @@ def check_critic(build: Path, digest: str, timeline: object, length: float,
             errors.append("visual critic reviewed_frames entries must be objects")
             continue
         value = frame.get("time_s")
-        if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if is_finite_number(value):
             times.append(float(value))
         name = frame.get("frame")
         if name is None:
@@ -415,33 +396,20 @@ def main() -> int:
     except (RenderError, json.JSONDecodeError) as exc:
         return fail([str(exc)], warnings)
     streams = data.get("streams") or []
-    video_stream = next((item for item in streams if item.get("codec_type") == "video"), None)
-    audio_stream = next((item for item in streams if item.get("codec_type") == "audio"), None)
-    if video_stream is None:
-        errors.append("artifact has no video stream")
-    else:
-        if video_stream.get("codec_name") != "h264":
-            errors.append(f"expected h264 video, got {video_stream.get('codec_name')}")
-        if (video_stream.get("width"), video_stream.get("height")) != (1920, 1080):
-            errors.append(
-                "expected 1920x1080, got "
-                f"{video_stream.get('width')}x{video_stream.get('height')}"
-            )
-        try:
-            fps = parse_fps(str(video_stream.get("avg_frame_rate", "0/1")))
-        except (RenderError, ValueError) as exc:
-            errors.append(str(exc))
-        else:
-            if abs(fps - 30) > 0.01:
-                errors.append(f"expected 30fps, got {fps:.3f}")
-    if audio_stream is None:
-        errors.append("artifact has no audio stream")
-    elif audio_stream.get("codec_name") != "aac":
-        warnings.append(f"audio codec is {audio_stream.get('codec_name')}, expected aac")
+    _, _, _, stream_hard, stream_warnings = check_media_streams(streams)
+    errors.extend(item["message"] for item in stream_hard)
+    warnings.extend(item["message"] for item in stream_warnings)
 
-    duration = data.get("format", {}).get("duration")
-    if duration in (None, "N/A") or float(duration) <= 1:
-        errors.append(f"invalid duration: {duration}")
+    raw_duration = data.get("format", {}).get("duration")
+    length = 0.0
+    try:
+        parsed_duration = float(raw_duration)
+    except (TypeError, ValueError):
+        parsed_duration = None
+    if parsed_duration is None or not is_finite_number(parsed_duration) or parsed_duration <= 1:
+        errors.append(f"invalid duration: {raw_duration}")
+    else:
+        length = parsed_duration
     try:
         broken = decode_failure(video)
     except RenderError as exc:
@@ -467,7 +435,7 @@ def main() -> int:
         hard = gate.get("hard_failures") or []
         if hard:
             errors.append(f"quality gate has {len(hard)} hard failure(s) in {report_path}")
-        if gate.get("profile") != "delivery-v1":
+        if gate.get("profile") != PROFILE:
             errors.append(
                 f"quality report profile is {gate.get('profile')!r}; "
                 "re-render with render.py"
@@ -493,22 +461,27 @@ def main() -> int:
         )
     episode_path = build / "episode.json"
     episode = None
-    if episode_path.is_file():
+    episode_loaded = False
+    if not episode_path.is_file():
+        errors.append(f"missing {episode_path}")
+        episode_loaded = True
+    else:
         try:
             episode = load_json(episode_path)
         except RenderError as exc:
             errors.append(str(exc))
+        episode_loaded = True
     timeline = check_bindings(build, episode, gate, errors) if gate else None
-    # A feedback binding in the gate report triggers the tamper checks even when the
-    # episode no longer says feedback.
     binding = gate.get("feedback") if isinstance(gate, dict) else None
     feedback_episode = isinstance(episode, dict) and episode.get("intent") == "feedback"
     if feedback_episode or (isinstance(binding, dict) and binding):
         errors.extend(check_feedback_report(build, digest, gate))
-    length = 0.0 if duration in (None, "N/A") else float(duration)
     check_critic(build, digest, timeline, length, errors)
 
-    shot_count = check_shot_evidence(build, errors, warnings)
+    evidence_checked = check_shot_evidence(
+        build, errors, warnings, episode=episode, episode_loaded=episode_loaded
+    )
+    segment_count = len(timeline) if isinstance(timeline, list) else 0
     for notice in notices:
         print(f"NOTE: {printable(notice)}")
     for warning in warnings:
@@ -517,9 +490,9 @@ def main() -> int:
         return fail(errors, [])
     score = (gate.get("score") or {}).get("total")
     print(
-        f"DELIVERY=PASS video={video} duration={float(duration):.3f}s "
+        f"DELIVERY=PASS video={video} duration={length:.3f}s "
         f"sha256={digest} score={score} profile={gate.get('profile')} "
-        f"shots={shot_count} report={report_path}"
+        f"segments={segment_count} evidence_checked={evidence_checked} report={report_path}"
     )
     return 0
 
