@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 import shutil
 import subprocess
@@ -5,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.dont_write_bytecode = True
 
@@ -12,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "skills" / "delivery-video" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import dv_core  # noqa: E402
+import dv_evidence  # noqa: E402
 import dv_notes  # noqa: E402
 import verify_delivery as verify  # noqa: E402
 
@@ -105,7 +109,7 @@ class FeedbackReportBindingTests(unittest.TestCase):
             "warnings": [],
             "notices": [],
             "score": {"total": 100},
-            "checks": {},
+            "checks": {"loudness_lufs": -15.0},
             "episode": {"file": "episode.json",
                         "sha256": dv_core.content_sha256(json.loads(episode_path.read_text(
                             encoding="utf-8")))},
@@ -425,6 +429,120 @@ class FeedbackReportBindingTests(unittest.TestCase):
         self.assertIn("quality report profile is 'delivery-v0'; re-render with render.py", output)
         self.assertNotIn("rerun the gate", output)
         self.assertNotIn("render.py gate", output)
+
+    def test_a_self_check_that_is_not_an_object_is_a_fail_line_for_every_shot(self):
+        build = self.copy_build("stage-checks-not-objects")
+        (build / "screen_demo.evidence.json").write_text(json.dumps({
+            "kind": "demo-stage-recording", "status": "passed", "checks": ["not-an-object"],
+            "capture": {"headless": True, "window_visible": False},
+            "video": {"sha256": verify.sha256(build / "screen_demo.mp4"),
+                      "fps": 30, "frames": 60, "duration_s": 2.0},
+        }), encoding="utf-8")
+
+        code, output = self.run_verify(build)
+
+        self.assertEqual(code, 1, output)
+        for segment in ("01-repro", "02-actual"):
+            self.assertIn(f"FAIL: {segment}: demo-stage self-checks failed: "
+                          "checks[0] is not an object", output)
+        self.assertIn("DELIVERY=FAIL", output)
+        self.assertNotIn("Traceback", output)
+
+    def test_a_report_field_of_the_wrong_shape_fails_without_a_traceback(self):
+        cases = (
+            ("checks", "bad",
+             "quality report checks must be an object, got a string"),
+            ("warnings", {"code": "E301"},
+             "quality report warnings must be an array of objects, got an object"),
+            ("notices", [1],
+             "quality report notices[0] must be an object, got a number"),
+            ("hard_failures", True,
+             "quality report hard_failures must be an array, got a boolean"),
+            ("score", "x",
+             "quality report score.total must be a number, got a string"),
+        )
+        for index, (key, value, message) in enumerate(cases):
+            with self.subTest(field=key):
+                build = self.copy_build(f"report-shape-{index}")
+                self.edit_json(build / "quality_gate" / "report.json",
+                               lambda report: report.__setitem__(key, value))
+
+                code, output = self.run_verify(build)
+
+                self.assertEqual(code, 1, output)
+                self.assertIn(f"FAIL: {message}", output)
+                self.assertIn("DELIVERY=FAIL", output)
+                self.assertNotIn("Traceback", output)
+
+    def test_a_report_that_never_measured_loudness_does_not_pass(self):
+        for index, loudness in enumerate(("missing", None, "loud")):
+            with self.subTest(loudness_lufs=loudness):
+                build = self.copy_build(f"report-no-loudness-{index}")
+
+                def drop(report: dict) -> None:
+                    if loudness == "missing":
+                        report["checks"].pop("loudness_lufs")
+                    else:
+                        report["checks"]["loudness_lufs"] = loudness
+                self.edit_json(build / "quality_gate" / "report.json", drop)
+
+                code, output = self.run_verify(build)
+
+                state = "missing" if loudness == "missing" else verify.json_kind(loudness)
+                self.assertEqual(code, 1, output)
+                self.assertIn("FAIL: loudness was never measured for this artifact "
+                              f"(loudness_lufs is {state})", output)
+                self.assertIn("DELIVERY=FAIL", output)
+                self.assertNotIn("DELIVERY=PASS", output)
+
+    def test_a_critic_whose_critical_is_not_an_array_fails_without_a_traceback(self):
+        build = self.copy_build("critic-critical-flag")
+        self.edit_json(build / "visual-critic.json",
+                       lambda critic: critic.__setitem__("critical", True))
+
+        code, output = self.run_verify(build)
+
+        self.assertEqual(code, 1, output)
+        self.assertIn("FAIL: visual critic critical must be an array, got a boolean", output)
+        self.assertIn("DELIVERY=FAIL", output)
+        self.assertNotIn("Traceback", output)
+
+    def test_a_take_shared_by_shots_is_hashed_probed_and_read_once(self):
+        """Both segments use the same take: its bytes, its duration and its evidence
+        file are each read once per verification, however many segments name it."""
+        build = self.copy_build("shared-take-once")
+        (build / "screen_demo.evidence.json").write_text(json.dumps({
+            "kind": "demo-stage-recording", "status": "passed",
+            "checks": [{"id": "stage", "passed": True}],
+            "capture": {"headless": True, "window_visible": False},
+            "video": {"sha256": verify.sha256(build / "screen_demo.mp4"),
+                      "fps": 30, "frames": 60, "duration_s": 2.0},
+        }), encoding="utf-8")
+        # the timeline a render writes binds the take's evidence file as well
+        timeline_path = build / "timeline.json"
+        self.edit_json(timeline_path, lambda timeline: [item.__setitem__(
+            "source_evidence_sha256", verify.sha256(build / "screen_demo.evidence.json"))
+            for item in timeline])
+        self.edit_json(build / "quality_gate" / "report.json",
+                       lambda report: report["timeline"].__setitem__(
+                           "sha256", verify.sha256(timeline_path)))
+        output = io.StringIO()
+        with mock.patch.object(sys, "argv", ["verify_delivery.py", str(build)]), \
+                mock.patch.object(dv_evidence, "sha256", wraps=dv_evidence.sha256) as hasher, \
+                mock.patch.object(dv_evidence, "duration", wraps=dv_evidence.duration) as probed, \
+                mock.patch.object(verify, "load_evidence", wraps=verify.load_evidence) as loader, \
+                contextlib.redirect_stdout(output):
+            code = verify.main()
+        names = [call.args[0].name for call in hasher.call_args_list]
+
+        self.assertEqual(code, 0, output.getvalue())
+        self.assertIn("evidence_checked=2", output.getvalue())
+        self.assertEqual(names.count("screen_demo.mp4"), 1, names)
+        self.assertEqual(names.count("screen_demo.evidence.json"), 1, names)
+        self.assertEqual(names.count("timeline.json"), 1, names)
+        self.assertEqual([call.args[0].name for call in probed.call_args_list],
+                         ["screen_demo.mp4"])
+        self.assertEqual(loader.call_count, 2)
 
 
 class UnparsableFrameRateTests(unittest.TestCase):

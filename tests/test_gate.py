@@ -41,6 +41,8 @@ class QualityGateDetectTests(unittest.TestCase):
     """Gate level: ffmpeg-format detect logs drive B101/T301/T304."""
 
     DURATION = 12.0
+    # Passed as `duration` to run_gate when ffprobe reports no container duration at all.
+    NO_DURATION = object()
 
     def setUp(self):
         import tempfile
@@ -53,16 +55,21 @@ class QualityGateDetectTests(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
-    def run_gate(self, detect_logs: dict[str, str], frame_rate: str = "30/1",
+    def run_gate(self, detect_logs: dict, frame_rate: str = "30/1",
                 exempt=None, loudnorm_ok: bool = True, input_i: str = "-14.0",
-                decode: tuple[int, str] = (0, "")) -> dict:
+                decode: tuple = (0, ""), scan_exit: dict = None, duration=None) -> dict:
+        """`scan_exit` maps a scan's filter name to the (returncode, stderr) its ffmpeg
+        returns instead of a log; `duration` replaces the probed container duration."""
+        fmt = {"size": "1500000"}
+        if duration is not self.NO_DURATION:
+            fmt["duration"] = str(self.DURATION) if duration is None else duration
         probe = {
             "streams": [
                 {"codec_type": "video", "codec_name": "h264",
                  "width": 1920, "height": 1080, "avg_frame_rate": frame_rate},
                 {"codec_type": "audio", "codec_name": "aac"},
             ],
-            "format": {"duration": str(self.DURATION), "size": "1500000"},
+            "format": fmt,
         }
         loudnorm = f'[loudnorm @ 0x0] {{\n "input_i" : "{input_i}"\n}}\n'
 
@@ -73,6 +80,10 @@ class QualityGateDetectTests(unittest.TestCase):
             if "-xerror" in args:
                 return types.SimpleNamespace(returncode=decode[0], stdout="", stderr=decode[1])
             joined = " ".join(args)
+            failed = [outcome for token, outcome in (scan_exit or {}).items() if token in joined]
+            if failed:
+                code, stderr = failed[0]
+                return types.SimpleNamespace(returncode=code, stdout="", stderr=stderr)
             matched_logs = [log for token, log in detect_logs.items() if token in joined]
             if matched_logs:
                 return types.SimpleNamespace(returncode=0, stdout="",
@@ -84,6 +95,9 @@ class QualityGateDetectTests(unittest.TestCase):
 
         with mock.patch.object(dv_gate.subprocess, "run", side_effect=fake_run):
             return dv_gate.quality_gate(self.video, self.work, exempt)
+
+    def hard_codes(self, report: dict) -> list:
+        return [item["code"] for item in report["hard_failures"]]
 
     def test_black_without_space_after_colon_triggers_b101(self):
         report = self.run_gate({
@@ -312,6 +326,80 @@ class QualityGateDetectTests(unittest.TestCase):
         })
         self.assertEqual(report["hard_failures"], [])
         self.assertEqual(report["warnings"], [])
+
+    def test_a_scan_ffmpeg_could_not_run_is_a_hard_failure(self):
+        quiet = {"blackdetect": "", "freezedetect": "", "silencedetect": ""}
+        error = "No such filter: 'freezedetect'"
+        for token, code, unevaluated, span_keys in (
+            ("blackdetect", "M106", "B101, T301 and T304 were",
+             ("black_spans", "freeze_spans")),
+            ("silencedetect", "E103", "E301 was", ("silence_spans",)),
+        ):
+            with self.subTest(scan=token):
+                report = self.run_gate(quiet, scan_exit={token: (234, error)})
+
+                self.assertEqual(self.hard_codes(report), [code])
+                self.assertEqual(report["status"], "fail")
+                message = report["hard_failures"][0]["message"]
+                self.assertIn(f"scan did not complete (ffmpeg exit 234), so {unevaluated} "
+                              "not evaluated", message)
+                self.assertIn(error, message)
+                self.assertEqual(report["checks"]["loudness_lufs"], -14.0)
+                for key in span_keys:
+                    self.assertNotIn(key, report["checks"])
+
+    def test_failed_scans_cannot_leave_the_gate_passing_or_be_read_as_detections(self):
+        report = self.run_gate(
+            {"blackdetect": "black_start:1 black_end:9", "freezedetect": "",
+             "silencedetect": "silence_start: 0\n"},
+            scan_exit={"blackdetect": (234, "stopped midway"), "silencedetect": (234, "boom")},
+        )
+
+        self.assertEqual(self.hard_codes(report), ["M106", "E103"])
+        self.assertEqual(report["status"], "fail")
+        self.assertEqual(report["score"], {"total": 80})
+        self.assertNotIn("black_spans", report["checks"])
+        self.assertNotIn("silence_spans", report["checks"])
+        self.assertEqual(report["warnings"], [])
+
+    def test_an_unreadable_container_duration_fails_as_m105_instead_of_crashing(self):
+        open_black = {"blackdetect": "[Parsed_blackdetect_0 @ 0x0] black_start:4\n",
+                      "freezedetect": "", "silencedetect": ""}
+        for duration in (self.NO_DURATION, "N/A", "nan", "inf", "0", "-3"):
+            with self.subTest(duration=duration):
+                report = self.run_gate(open_black, duration=duration)
+
+                self.assertEqual(self.hard_codes(report), ["M105"])
+                self.assertEqual(report["status"], "fail")
+                self.assertIsNone(report["duration_s"])
+                self.assertIn("cannot be judged", report["hard_failures"][0]["message"])
+                self.assertEqual(report["checks"]["loudness_lufs"], -14.0)
+                for key in ("bitrate_kbps", "black_spans", "freeze_spans", "silence_spans"):
+                    self.assertNotIn(key, report["checks"])
+                raw = (self.work / "report.json").read_text(encoding="utf-8")
+                self.assertNotIn("Infinity", raw)
+                self.assertNotIn("NaN", raw)
+
+    def test_the_duration_reported_by_the_container_is_named_in_m105(self):
+        unreadable = self.run_gate({"blackdetect": "", "freezedetect": "", "silencedetect": ""},
+                                   duration="N/A")
+        absent = self.run_gate({"blackdetect": "", "freezedetect": "", "silencedetect": ""},
+                               duration=self.NO_DURATION)
+
+        self.assertIn("container duration 'N/A' is not a positive number of seconds",
+                      unreadable["hard_failures"][0]["message"])
+        self.assertIn("the container reports no duration",
+                      absent["hard_failures"][0]["message"])
+
+    def test_cards_are_not_waved_through_when_the_duration_is_unreadable(self):
+        cards = [{"start": 0.0, "end": 7.5}]
+        report = self.run_gate({"blackdetect": "", "freezedetect": "", "silencedetect": ""},
+                               exempt=cards, duration="N/A")
+
+        self.assertEqual(self.hard_codes(report), ["M105"])
+        self.assertEqual(report["status"], "fail")
+        self.assertEqual(report["exempt"],
+                         {"intervals": [{"start": 0.0, "end": 7.5}], "seconds": None})
 
 if __name__ == "__main__":
     unittest.main()

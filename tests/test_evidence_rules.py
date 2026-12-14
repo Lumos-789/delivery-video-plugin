@@ -182,6 +182,30 @@ class EvidenceRuleTests(unittest.TestCase):
         self.assertIn("FAIL: s1: evidence duration 2.50s != source 2.00s", output)
         self.assertEqual(errors, ["s1: evidence duration 2.50s != source 2.00s"])
 
+    def test_a_self_check_that_is_not_an_object_fails_preflight_and_verify(self):
+        """`checks` used to be read with .get() before the type test, a traceback on
+        every entry; a damaged entry is a failed self-check like any other."""
+        build = self.demo_stage_build("screen_demo-stage-checks-shape")
+        self.edit(build / "stage.evidence.json", lambda data: data.__setitem__(
+            "checks", ["not-an-object", {"id": "stage", "passed": True}, {"passed": False}]))
+
+        problem = "s1: demo-stage self-checks failed: checks[0] is not an object, None"
+        code, output = self.preflight(build)
+        self.assertEqual(code, 1, output)
+        self.assertIn(f"FAIL: {problem}", output)
+        self.assertNotIn("Traceback", output)
+        errors = []
+        verify.check_shot_evidence(build.resolve(), errors, [])
+        self.assertEqual(errors, [problem])
+
+        self.edit(build / "stage.evidence.json",
+                  lambda data: data.__setitem__("checks", [{"id": "stage", "passed": True}]))
+        errors = dv_episode.validate(build).errors
+        self.assertFalse(any("self-checks" in error for error in errors), errors)
+        errors = []
+        verify.check_shot_evidence(build.resolve(), errors, [])
+        self.assertEqual(errors, [])
+
     def test_an_interval_ending_beyond_the_take_fails_preflight(self):
         build = self.demo_stage_build("screen_demo-stage-interval")
         self.edit(build / "episode.json",

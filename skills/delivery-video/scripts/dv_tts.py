@@ -26,6 +26,7 @@ from dv_core import (
     check_edge_tts_version,
     content_sha256,
     duration,
+    is_finite_number,
     load_json_safe,
 )
 
@@ -55,6 +56,20 @@ def cache_files(build: Path, segment_id: str, text: str, voice: str,
     return root / f"{segment_id}.{key}.mp3", root / f"{segment_id}.{key}.json"
 
 
+def clock_word_problem(words: list) -> str | None:
+    """Why a cached word boundary cannot be threaded through the narration, else None."""
+    for index, word in enumerate(words):
+        if not isinstance(word, dict):
+            return f"words[{index}] is not an object"
+        start, end = word.get("start_ms"), word.get("end_ms")
+        if not isinstance(word.get("char"), str):
+            return f"words[{index}] has no char text"
+        if not all(is_finite_number(value) and value >= 0 for value in (start, end)) \
+                or end < start:
+            return f"words[{index}] needs start_ms <= end_ms as non-negative milliseconds"
+    return None
+
+
 def read_clock(clock: Path, text: str) -> list:
     """Thread a cached word clock through the text; unusable caches fail loud."""
     try:
@@ -68,7 +83,17 @@ def read_clock(clock: Path, text: str) -> list:
             f"corrupt TTS clock cache {clock.name}: no word boundaries; "
             "delete it to re-synthesize"
         )
-    return align_clock(text, cached["words"])
+    words = cached["words"]
+    problem, cause = clock_word_problem(words), None
+    if problem is None:
+        try:
+            return align_clock(text, words)
+        except RenderError as exc:
+            # the file name binds the narration: a boundary that does not fit was not written by this render
+            problem, cause = str(exc), exc
+    raise RenderError(
+        f"corrupt TTS clock cache {clock.name}: {problem}; delete it to re-synthesize"
+    ) from cause
 
 
 async def _synthesize_once(text: str, voice: str, rate: str) -> tuple[bytes, list]:
@@ -163,7 +188,12 @@ async def synth(segment: dict, voice: str, rate: str, build: Path) -> Narration:
             print(f"NOTE {segment['id']}: incomplete narration cache, re-synthesizing",
                   flush=True)
         audio, words = await synthesize(segment["id"], text, voice, rate)
-        chars = align_clock(text, words)
+        try:
+            chars = align_clock(text, words)
+        except RenderError as exc:
+            raise RenderError(
+                f"{exc}; rewrite the segment without symbols, emoji or mixed scripts"
+            ) from exc
         write_cache(mp3, clock, audio,
                     {"text": text, "voice": voice, "rate": rate, "words": words})
     return Narration(mp3, segment_seconds(duration(mp3)), chars)
@@ -188,8 +218,7 @@ def align_clock(text: str, words: list[dict]) -> list[dict]:
         index = text.find(token, cursor)
         if index < 0:
             raise RenderError(
-                f"TTS word boundary {token!r} is not present in narration {text!r}; "
-                "rewrite the segment without symbols, emoji or mixed scripts"
+                f"TTS word boundary {token!r} is not present in narration {text!r}"
             )
         gap = text[cursor:index]
         for char in gap:

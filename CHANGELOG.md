@@ -1,5 +1,78 @@
 # Changelog
 
+## 1.6.1 (2026-12-14)
+
+Review fixes: seven places where malformed input or a failed ffmpeg run ended in a
+bare traceback, a wrong count, or a passing gate.
+
+Behavior changes to know before upgrading:
+
+- The quality gate fails when one of its scans does not finish. The black + freeze
+  scan and the silence scan ran without a return-code check — only the loudness
+  measurement had one — so an ffmpeg that could not run the filter was read as
+  "nothing detected" and the gate passed with `score=100` (reproduced with a real
+  ffmpeg: a rejected filter exits 234). Each is now its own hard failure, `M106` for
+  the black + freeze scan and `E103` for the silence scan, naming the ffmpeg exit
+  code and error and the checks left unevaluated (`B101`/`T301`/`T304`, `E301`). The
+  partial log of a failed scan is not read as detections.
+- A file whose container reports no usable duration fails as `M105` instead of
+  crashing or skipping checks. A missing duration used to become `0`, which skipped
+  the bitrate notice and `C301` and crashed with `KeyError: 'end'` on a span still
+  open at the end of the file; `N/A` crashed at `float()`; `inf` wrote `Infinity`
+  into the report. Such a file now gets one `M105` saying that spans, cards and
+  bitrate cannot be judged — remux to mp4 or re-render — while decode and loudness
+  are still evaluated. There is no fallback to the video track's duration on purpose:
+  the one real case found (a raw `.h264` stream) has none on the track either, and
+  `verify_delivery.py` already rejects such a file.
+- `verify_delivery.py` rejects a malformed gate report with `FAIL:` lines instead of
+  a traceback or a pass: `checks`, `hard_failures`, `warnings`, `notices` and
+  `score.total` must have the types the gate writes. A report without a loudness
+  measurement no longer passes — `checks.loudness_lufs` was read with a default of
+  `0`, so a missing key looked measured; missing, `null` and non-numeric values all
+  fail now. `visual-critic.json` must carry `critical` as an array (the review draft
+  always writes one; a missing key used to pass).
+- Internal-jargon warnings for the Latin terms (`pipeline`, `docker`, `commit`,
+  `refactor`, `api`, `database`, `deploy`, `build`) are bounded by ASCII word
+  characters. Python's `\b` counts Han characters as word characters, so
+  `调用api接口` was never warned about; it is now, and `rapid`, `capital`,
+  `building` or `apidocs` still are not.
+
+### Fixes
+
+- A demo-stage evidence file whose `checks` holds an entry that is not an object is a
+  `FAIL:` line on preflight, render and verify (`demo-stage self-checks failed:
+  checks[0] is not an object`). All three ended in an `AttributeError` traceback.
+- A narration clock cache with a damaged word entry is the documented `corrupt TTS
+  clock cache … ; delete it to re-synthesize` error. 1.6.0 only checked that `words`
+  was a list: an entry that is not an object or a text timestamp was a bare
+  traceback on preflight and render, and a missing `end_ms` silently timed the word
+  to one millisecond. Every entry must now be an object with a text `char` and
+  finite, non-negative `start_ms <= end_ms`. A cached boundary that does not fit the
+  narration is reported the same way, because the file name binds the narration; a
+  fresh synthesis keeps its "rewrite the segment" advice. An empty `char` is still
+  skipped, exactly as the live path does, so a cache the renderer wrote always reads
+  back.
+- `verify_delivery.py` reads a take once per run however many segments share it. It
+  hashed, probed and parsed the take and its evidence once per timeline entry and
+  again per segment. On a two-segment build sharing one take with demo-stage
+  evidence: take hashed 4 → 1, evidence file hashed 2 → 1, evidence file parsed
+  4 → 2 (once per segment), duration probe 2 → 1. The evidence rules and the
+  per-take probe cache moved out of `dv_episode.py` (574 lines) into the new
+  `dv_evidence.py`; preflight and render behave as before.
+- Docs: the gate-code table and the common-failure table list `M105`, `M106`, `E103`
+  and the new `FAIL:` lines; the skill says the Latin jargon terms are matched at
+  ASCII word boundaries and that a file without a container duration fails the
+  attachment gate; both READMEs say the gate does not pass on a check it could not
+  run.
+
+Side effects are unchanged: nothing new is written, deleted or sent anywhere; the
+new outcomes are report entries and `FAIL:` lines.
+
+- Tests: 261 → 282. Every regression for a defect was run against the 1.6.0 code
+  first and failed there (a traceback, a passing gate or a passing verification);
+  four positive controls pass on both versions by design, and the shared-take
+  regression is backed by the before/after counts above measured on the same build.
+
 ## 1.6.0
 
 Behavior changes to know before upgrading:

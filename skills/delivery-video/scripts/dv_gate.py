@@ -180,6 +180,26 @@ def _run_ffmpeg_scan(args: list[str]) -> subprocess.CompletedProcess:
         raise RenderError(f"could not run ffmpeg: {exc}") from exc
 
 
+def container_seconds(value: object) -> float | None:
+    """ffprobe's container duration as a positive finite number of seconds, else None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    try:
+        seconds = float(value)
+    except (ValueError, OverflowError):
+        return None
+    return seconds if is_finite_number(seconds) and seconds > 0 else None
+
+
+def scan_failure(code: str, name: str, left_unevaluated: str,
+                 scan: subprocess.CompletedProcess) -> dict:
+    """A scan ffmpeg could not run to the end says which checks it left unevaluated."""
+    tail = scan.stderr.strip()[-300:]
+    return {"code": code,
+            "message": f"{name} scan did not complete (ffmpeg exit {scan.returncode}), so "
+                       f"{left_unevaluated} not evaluated" + (f": {tail}" if tail else "")}
+
+
 def _segments_for_spans(spans: list[dict], timeline: list[dict] | None) -> list[str]:
     """Map offending spans to shot segment IDs by interval overlap (excluding cards)."""
     if not timeline:
@@ -256,17 +276,28 @@ def quality_gate(video: Path, work: Path, exempt: list[dict] | None = None,
     info = probe_json(video)
     streams = info.get("streams") or []
     fmt = info.get("format") or {}
-    total = float(fmt.get("duration") or 0)
+    total = container_seconds(fmt.get("duration"))
     cards = sorted(({"start": max(0.0, float(item["start"])),
                      "end": max(0.0, float(item["end"]))} for item in exempt or []),
                    key=lambda item: item["start"])
-    card_s = sum(max(0.0, min(item["end"], total) - item["start"]) for item in cards)
+    card_s = (sum(max(0.0, min(item["end"], total) - item["start"]) for item in cards)
+              if total is not None else None)
 
     video_stream, audio_stream, spec, hard, warnings = check_media_streams(streams)
     if spec:
         checks["spec"] = spec
+    if total is None:
+        reported = fmt.get("duration")
+        hard.append({
+            "code": "M105",
+            "message": (
+                f"container duration {reported!r} is not a positive number of seconds"
+                if reported is not None else "the container reports no duration"
+            ) + "; black, freeze, silence, cards and bitrate cannot be judged -- "
+              "remux the video to mp4 or re-render with render.py",
+        })
 
-    if total > 0:
+    if total is not None:
         bits = int(fmt.get("size") or 0) * 8
         kbps = bits / total / 1000
         checks["bitrate_kbps"] = round(kbps)
@@ -283,7 +314,7 @@ def quality_gate(video: Path, work: Path, exempt: list[dict] | None = None,
             hard.append({"code": "C301", "message": overrun})
 
     tasks: dict[str, tuple] = {"decode": (decode_failure, (video,))}
-    if video_stream is not None:
+    if video_stream is not None and total is not None:
         tasks["video_scan"] = (_run_ffmpeg_scan, ([
             "ffmpeg", "-nostdin", "-v", "info", "-i", str(video),
             "-vf", f"{BLACK_FILTER},{FREEZE_FILTER}", "-an", "-f", "null", "-",
@@ -293,6 +324,7 @@ def quality_gate(video: Path, work: Path, exempt: list[dict] | None = None,
             "ffmpeg", "-nostdin", "-i", str(video), "-filter_complex",
             "loudnorm=I=-14:TP=-1.5:LRA=11:print_format=json", "-f", "null", "-",
         ],))
+    if audio_stream is not None and total is not None:
         tasks["silence"] = (_run_ffmpeg_scan, ([
             "ffmpeg", "-nostdin", "-v", "info", "-i", str(video),
             "-af", SILENCE_FILTER, "-vn", "-f", "null", "-",
@@ -331,29 +363,37 @@ def quality_gate(video: Path, work: Path, exempt: list[dict] | None = None,
                                     f"{ebur.returncode}), so L101 was not evaluated: "
                                     f"{ebur.stderr.strip()[-300:]}"})
 
-    if video_stream is not None:
-        video_log = results["video_scan"].stderr
-        _evaluate_spans("black", parse_detects(video_log, "black"), total, card_s, cards,
-                        BLACK_THRESHOLDS, hard, warnings, checks, timeline)
-        _evaluate_spans("freeze", parse_detects(video_log, "freeze"), total, card_s, cards,
-                        FREEZE_THRESHOLDS, hard, warnings, checks, timeline)
+    if "video_scan" in results:
+        scan = results["video_scan"]
+        if scan.returncode != 0:
+            hard.append(scan_failure("M106", "black and freeze",
+                                     "B101, T301 and T304 were", scan))
+        else:
+            _evaluate_spans("black", parse_detects(scan.stderr, "black"), total, card_s, cards,
+                            BLACK_THRESHOLDS, hard, warnings, checks, timeline)
+            _evaluate_spans("freeze", parse_detects(scan.stderr, "freeze"), total, card_s, cards,
+                            FREEZE_THRESHOLDS, hard, warnings, checks, timeline)
 
-    if audio_stream is not None:
-        silence_log = results["silence"].stderr
-        _evaluate_spans("silence", parse_detects(silence_log, "silence"), total, card_s, cards,
-                        SILENCE_THRESHOLDS, hard, warnings, checks, timeline)
+    if "silence" in results:
+        scan = results["silence"]
+        if scan.returncode != 0:
+            hard.append(scan_failure("E103", "silence", "E301 was", scan))
+        else:
+            _evaluate_spans("silence", parse_detects(scan.stderr, "silence"), total, card_s,
+                            cards, SILENCE_THRESHOLDS, hard, warnings, checks, timeline)
 
     status = "fail" if hard else "pass"
     score = max(0, 100 - 10 * len(hard) - 2 * len(warnings))
     report = {"profile": PROFILE, "status": status, "video": video.name,
-              "video_sha256": sha256(video), "duration_s": round(total, 3),
+              "video_sha256": sha256(video),
+              "duration_s": round(total, 3) if total is not None else None,
               "hard_failures": hard, "warnings": warnings, "notices": notices,
               "score": {"total": score}, "checks": checks}
     if cards:
         report["exempt"] = {
             "intervals": [{"start": round(item["start"], 3), "end": round(item["end"], 3)}
                           for item in cards],
-            "seconds": round(card_s, 3),
+            "seconds": None if card_s is None else round(card_s, 3),
         }
     write_text_atomic(work / "report.json", json.dumps(report, ensure_ascii=False, indent=2))
     return report

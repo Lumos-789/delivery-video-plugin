@@ -74,8 +74,8 @@ At least one segment must use `phase: "actual"`. `render.py` writes `feedback.js
 ### Evidence & narration cache
 
 - **Browser evidence** (`source: "browser"`): `<shot-stem>.evidence.json` contract is in [recording.md](recording.md).
-- **Demo-stage evidence** (`source: "demo-stage"`): `kind: "demo-stage-recording"`, `status: "passed"`, non-empty passing `checks`, `capture.headless: true`, `capture.window_visible: false`, and `video` matching `sha256`, `fps: 30`, `frames >= 1`, `duration_s` within 0.2s.
-- **Narration cache**: content-addressed at `tts/<id>.<key>.mp3` + `.json` (`key` = hash of text + voice + rate), written atomically. Changing narration, voice or rate re-synthesizes automatically. Transient TTS network/empty-response errors retry once before failing cleanly. Legacy `tts/<id>.mp3|.json` files without a key are ignored and listed once by preflight.
+- **Demo-stage evidence** (`source: "demo-stage"`): `kind: "demo-stage-recording"`, `status: "passed"`, non-empty `checks` (each an object with `passed: true`), `capture.headless: true`, `capture.window_visible: false`, and `video` matching `sha256`, `fps: 30`, `frames >= 1`, `duration_s` within 0.2s. Preflight, render and verify report a failed or damaged self-check the same way (`demo-stage self-checks failed`).
+- **Narration cache**: content-addressed at `tts/<id>.<key>.mp3` + `.json` (`key` = hash of text + voice + rate), written atomically. Changing narration, voice or rate re-synthesizes automatically. Transient TTS network/empty-response errors retry once before failing cleanly. A clock cache with a damaged word entry is refused as `corrupt TTS clock cache` instead of mistiming subtitles. Legacy `tts/<id>.mp3|.json` files without a key are ignored and listed once by preflight.
 - **Plan line semantics**: on each segment line, `footage` is the source range (`end - start`) and `narration` is the on-screen segment duration (`audio + 0.15s lead + 0.45s tail`, frame-aligned). On the summary line, `footage` is the total on-screen time of all shot segments (as opposed to `cards`).
 
 ## visual-critic.json & scoring rubric
@@ -105,7 +105,7 @@ Start from `review/critic.draft.json`, keep only frames you actually viewed, sco
 }
 ```
 
-`verify_delivery.py` enforces: `status == "pass"`, empty `critical`, matching `video_sha256`, non-empty `reviewer`, every dimension in `0.8..1.0`, every listed `frame` exists on disk inside the build, every segment has ≥1 reviewed frame in its range, and both the first second and last second are covered.
+`verify_delivery.py` enforces: `status == "pass"`, `critical` an empty array, matching `video_sha256`, non-empty `reviewer`, every dimension in `0.8..1.0`, every listed `frame` exists on disk inside the build, every segment has ≥1 reviewed frame in its range, and both the first second and last second are covered. It also requires a well-formed gate report: `hard_failures`, `warnings`, `notices` and `score.total` of the types the gate writes, and a measured `checks.loudness_lufs` (missing, `null` or non-numeric fails).
 
 ### Scoring rubric (pass floor: 0.80 per dimension)
 
@@ -119,16 +119,19 @@ Start from `review/critic.draft.json`, keep only frames you actually viewed, sco
 
 ## Quality gate codes (`profile: delivery-v1`)
 
-Every gate run and `verify_delivery.py` also perform a whole-file `ffmpeg -xerror` decode (`M104`). Note: a file cut cleanly on a frame boundary decodes without error and is not caught by `M104`.
+Every gate run and `verify_delivery.py` also perform a whole-file `ffmpeg -xerror` decode (`M104`). Note: a file cut cleanly on a frame boundary decodes without error and is not caught by `M104`. The gate never passes on a check it could not run: a scan ffmpeg did not finish is `M106`/`E103`, and a file without a usable container duration is `M105`.
 
 | Code | Meaning | Fix |
 | --- | --- | --- |
 | `M100`/`M103` | missing or non-h264 video | render via `render.py`; never hand re-encode a gated file |
 | `M101`/`M102` | wrong resolution (≠1920x1080) or fps (≠30) | re-record/re-render; never upscale low-res output |
 | `M104` | whole-file decode error | artifact damaged/truncated; restore gated file or re-render |
+| `M105` | container reports no usable duration (missing, `N/A`, zero or not a number); spans, cards and bitrate are not judged | not a well-formed delivery file; remux to mp4 or re-render with `render.py` |
+| `M106` | black + freeze scan did not finish (`B101`/`T301`/`T304` not evaluated; the message carries the ffmpeg error) | repair the ffmpeg installation or the file, then gate again |
 | `M111` | low bitrate density (<1000 kbps, notice only) | inspect text at 1:1; sparse UIs can compress legitimately |
 | `E101` | no audio stream | render with narration via `render.py` |
 | `E102` | non-AAC audio (warn only) | `render.py` emits AAC; external mp4s warn without failing |
+| `E103` | silence scan did not finish (`E301` not evaluated; the message carries the ffmpeg error) | as `M106` |
 | `B101` | black frames (warn ≥0.3s, hard ≥1.0s) | window off-screen/occluded; trim or re-record the named segment |
 | `T301` | static freeze (warn ≥0.8s, hard ≥2.0s) | trim still span, keep page moving, keep shot <2s, or close on a card |
 | `T304` | frozen share ≥20% of non-card footage | cut waiting/idle spans across segments or close on a card |
@@ -189,9 +192,13 @@ Awaiting user review — not uploaded / not published.
 | `gate risk B101/T301/T304` in preflight | trim to the suggested moving source range, keep page moving, or close on a card |
 | `refusing to overwrite render-bound report` | do not run `render.py gate` against a render's `quality_gate/`; pass a separate `--work` or re-render |
 | `narration synthesis failed` | check network/voice and rerun (finished segments stay cached); if it ends with `pip install --force-reinstall`, repair `edge-tts` |
-| `corrupt TTS clock cache` | delete the named cache file and rerun |
+| `corrupt TTS clock cache` | delete the named cache file and rerun (also when a word entry is damaged or does not fit the narration) |
+| `demo-stage self-checks failed` | the stage tool recorded a failed self-check, or the evidence file is damaged; re-record the stage take |
 | `label/case is too long for the chip row` | keep chip within 24 width units and move detail to narration |
 | `… is not valid UTF-8` / `contains a lone surrogate escape` / `is nested too deep to read` / `contains a control character` | fix malformed bytes, `\ud800` escapes, deep nesting or control chars in the named file |
 | `missing visual review` / `… below the 0.8 pass floor` | inspect `review/sheet_NN.png` and `review/frames/`, score ≥0.8 or fix material, save `visual-critic.json` |
 | `… was edited after rendering` / `quality report is not bound` / `decode integrity` | restore intact files or re-render with `render.py` |
+| `quality report … must be an array` / `must be an object` / `loudness was never measured` | the gate report is damaged or hand-edited; restore it or re-render with `render.py` |
+| `the container reports no duration` / `container duration 'N/A' …` (`M105`) | raw video streams and some containers carry no duration: remux to mp4 (`ffmpeg -i in -c copy out.mp4`) or re-render, then gate again |
+| `… scan did not complete (ffmpeg exit N)` (`M106`/`E103`) | the gate's ffmpeg scan could not run and the gate does not pass on it; the message carries the ffmpeg error — repair ffmpeg or the file, then gate again |
 | Portrait need | this pipeline is 16:9 landscape by design; use a portrait recipe instead of hard-cropping |

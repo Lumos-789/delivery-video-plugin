@@ -135,6 +135,62 @@ class RealFFmpegGateTests(unittest.TestCase):
         self.assertEqual(len(spans), 1)
         self.assertGreaterEqual(spans[0]["end"] - spans[0]["start"], 5.0)
 
+    def test_a_container_without_a_duration_is_refused_as_m105(self):
+        """A raw h264 file carries no container duration; the gate used to crash on it."""
+        raw = self.root / "raw.h264"
+        subprocess.run(
+            [FFMPEG, "-nostdin", "-y", "-v", "error", "-i", str(self.clean), "-map", "0:v:0",
+             "-c", "copy", "-f", "h264", str(raw)],
+            check=True, stdin=subprocess.DEVNULL,
+        )
+        probed = json.loads(subprocess.run(
+            [FFPROBE, "-v", "error", "-show_format", "-of", "json", str(raw)],
+            capture_output=True, text=True, check=True, stdin=subprocess.DEVNULL,
+        ).stdout)
+        self.assertNotIn("duration", probed["format"])
+
+        code, output, report = self.gate(raw)
+
+        self.assertEqual(code, 1, output)
+        self.assertIn("GATE=FAIL", output)
+        self.assertIn("HARD FAIL M105: the container reports no duration", output)
+        self.assertIn("E101", self.codes(report))
+        self.assertNotIn("M104", self.codes(report))
+        self.assertIsNone(report["duration_s"])
+        self.assertNotIn("black_spans", report["checks"])
+        self.assertNotIn("Traceback", output)
+
+    def test_a_scan_ffmpeg_cannot_run_fails_under_its_own_code(self):
+        """A filter ffmpeg rejects makes the scan exit non-zero; that used to read as
+        "nothing detected" and the gate passed."""
+        sys.path.insert(0, str(SCRIPTS))
+        import contextlib
+        import io
+        from unittest import mock
+        import dv_gate
+        import render
+
+        work = Path(tempfile.mkdtemp(dir=self.root, prefix="gate-"))
+        output = io.StringIO()
+        with mock.patch.object(dv_gate, "FREEZE_FILTER", "nosuchfilter=1"), \
+                mock.patch.object(dv_gate, "SILENCE_FILTER", "nosuchoption=1"), \
+                contextlib.redirect_stdout(output):
+            code = render.cmd_gate(self.clean, work)
+        report = json.loads((work / "report.json").read_text(encoding="utf-8"))
+        messages = {item["code"]: item["message"] for item in report["hard_failures"]}
+
+        self.assertEqual(code, 1, output.getvalue())
+        self.assertEqual(sorted(messages), ["E103", "M106"])
+        self.assertIn("GATE=FAIL", output.getvalue())
+        self.assertIn("HARD FAIL M106", output.getvalue())
+        self.assertIn("HARD FAIL E103", output.getvalue())
+        self.assertIn("so B101, T301 and T304 were not evaluated", messages["M106"])
+        self.assertIn("so E301 was not evaluated", messages["E103"])
+        self.assertIn("ffmpeg exit", messages["M106"])
+        self.assertTrue(-30 <= report["checks"]["loudness_lufs"] <= -5, report["checks"])
+        self.assertNotIn("black_spans", report["checks"])
+        self.assertNotIn("silence_spans", report["checks"])
+
 
 if __name__ == "__main__":
     unittest.main()

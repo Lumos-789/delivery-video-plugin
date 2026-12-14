@@ -57,7 +57,7 @@ One segment proves one result:
 | 03-result | F-01 | result read-back | refresh/read back, result still there | the business outcome, not internals |
 
 - Give a short background opening (a narrated opening card or one sentence in the first segment) stating what the feature is, who it is for and what problem is covered; later cases explain only their delta and result.
-- External deliveries state user-visible facts only. Preflight hard-fails the Chinese AI-cliche template `这…不是…而是/是` (Chinese only; English phrasing is not matched), warns on internal jargon (`工作流/管线/接口/数据库/后端/前端/部署/构建` and word-bounded `pipeline/docker/commit/refactor/api/database/deploy/build`), warns when a segment exceeds ~50 spoken units, and flags ambiguous Mandarin polyphones — rewrite flagged polyphones to unambiguous words (e.g. `一行` → `一条`); never claim an unverified audio reading.
+- External deliveries state user-visible facts only. Preflight hard-fails the Chinese AI-cliche template `这…不是…而是/是` (Chinese only; English phrasing is not matched), warns on internal jargon (`工作流/管线/接口/数据库/后端/前端/部署/构建` and ASCII word-bounded `pipeline/docker/commit/refactor/api/database/deploy/build` — a term touching Chinese characters still counts), warns when a segment exceeds ~50 spoken units, and flags ambiguous Mandarin polyphones — rewrite flagged polyphones to unambiguous words (e.g. `一行` → `一条`); never claim an unverified audio reading.
 
 ### 4. Record the real screen
 
@@ -131,7 +131,7 @@ A video from step 6 is already gated by its own render. For any other mp4 before
 python3 <skill>/scripts/render.py gate --video <absolute mp4 path> [--timeline <build>/timeline.json]
 ```
 
-Writes to `quality_gate-attachment/` next to the video unless `--work` is given, and refuses to overwrite a directory that already holds a render-bound `report.json`. Pass `--timeline <build>/timeline.json` only when the video contains static `kind: "card"` segments so their intervals are exempted from black/freeze/silence checks. Never re-encode a gated file by hand.
+Writes to `quality_gate-attachment/` next to the video unless `--work` is given, and refuses to overwrite a directory that already holds a render-bound `report.json`. Pass `--timeline <build>/timeline.json` only when the video contains static `kind: "card"` segments so their intervals are exempted from black/freeze/silence checks. A file without a container duration (raw video streams) fails as `M105`: remux it to mp4 first. Never re-encode a gated file by hand.
 
 ## Feedback mode (defect evidence)
 

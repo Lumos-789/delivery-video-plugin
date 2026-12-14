@@ -87,6 +87,71 @@ class ClockTests(unittest.TestCase):
         self.assertEqual("".join(char["char"] for char in chars), text)
 
 
+class ClockCacheShapeTests(unittest.TestCase):
+    """A cached clock is only trusted when every word entry is a real boundary; a
+    damaged entry is the documented corrupt-cache FAIL, never a traceback or a
+    silently mistimed subtitle."""
+
+    TEXT = "保存成功"
+
+    def read(self, words) -> list:
+        import json
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix="dv-clock-shape-") as tmp:
+            clock = Path(tmp) / "s1.0000000000000000.json"
+            clock.write_text(json.dumps({"text": self.TEXT, "words": words}), encoding="utf-8")
+            return dv_tts.read_clock(clock, self.TEXT)
+
+    def test_damaged_word_entries_are_a_corrupt_cache(self):
+        import re
+        whole = {"char": self.TEXT, "start_ms": 0, "end_ms": 200}
+        damaged = {
+            "entry not an object": (["保存成功"], "words[0] is not an object"),
+            "char missing": ([{"start_ms": 0, "end_ms": 200}], "words[0] has no char text"),
+            "char not text": ([dict(whole, char=1)], "words[0] has no char text"),
+            "start as text": ([dict(whole, start_ms="abc")],
+                              "words[0] needs start_ms <= end_ms"),
+            "start missing": ([{"char": self.TEXT, "end_ms": 200}],
+                              "words[0] needs start_ms <= end_ms"),
+            "end missing": ([{"char": self.TEXT, "start_ms": 0}],
+                            "words[0] needs start_ms <= end_ms"),
+            "end null": ([dict(whole, end_ms=None)], "words[0] needs start_ms <= end_ms"),
+            "start negative": ([dict(whole, start_ms=-5)], "words[0] needs start_ms <= end_ms"),
+            "end before start": ([dict(whole, start_ms=300, end_ms=100)],
+                                 "words[0] needs start_ms <= end_ms"),
+            "start boolean": ([dict(whole, start_ms=True)], "words[0] needs start_ms <= end_ms"),
+            "start not finite": ([dict(whole, start_ms=float("nan"))],
+                                 "words[0] needs start_ms <= end_ms"),
+            "second entry damaged": ([{"char": "保存", "start_ms": 0, "end_ms": 200},
+                                      {"char": "成功", "start_ms": [1], "end_ms": 400}],
+                                     "words[1] needs start_ms <= end_ms"),
+            "boundary from another narration": ([{"char": "提交", "start_ms": 0, "end_ms": 200}],
+                                               "TTS word boundary '提交' is not present in "
+                                               "narration '保存成功'"),
+        }
+        for name, (words, detail) in damaged.items():
+            with self.subTest(damage=name):
+                with self.assertRaisesRegex(
+                    dv_core.RenderError,
+                    "corrupt TTS clock cache s1\\..*\\.json: " + re.escape(detail)
+                    + ".*delete it to re-synthesize",
+                ):
+                    self.read(words)
+
+    def test_what_a_renderer_writes_back_still_reads(self):
+        chars = self.read([{"char": "保存", "start_ms": 250, "end_ms": 600},
+                          {"char": "成功", "start_ms": 600, "end_ms": 1100}])
+        self.assertEqual([char["char"] for char in chars], list(self.TEXT))
+        self.assertEqual([char["start_ms"] for char in chars], [250, 425, 600, 850])
+
+        floats = self.read([{"char": self.TEXT, "start_ms": 100.0, "end_ms": 300.5}])
+        self.assertEqual([char["start_ms"] for char in floats], [100, 150, 200, 250])
+
+        closed = self.read([{"char": self.TEXT, "start_ms": 900, "end_ms": 900}])
+        self.assertEqual([char["char"] for char in closed], list(self.TEXT))
+        self.assertEqual((closed[0]["start_ms"], closed[-1]["end_ms"]), (900, 901))
+
+
 def have_dist(name: str) -> bool:
     try:
         importlib.metadata.version(name)
@@ -209,6 +274,24 @@ class SynthTests(unittest.TestCase):
 
         with self.assertRaisesRegex(dv_core.RenderError, "corrupt TTS clock.*delete"):
             self.synth(self.SEGMENT)
+
+    def test_a_live_boundary_that_does_not_fit_still_says_to_rewrite_the_segment(self):
+        """Only the cached path calls a misfit boundary a corrupt cache: fresh words that
+        do not fit keep the rewrite advice and are never cached."""
+        from unittest import mock
+        audio = fake_tts.sine_mp3()
+
+        async def stray_boundary(text, voice, rate):
+            return audio, [{"char": "提交", "start_ms": 0, "end_ms": 200}]
+
+        with mock.patch.object(dv_tts, "_synthesize_once", side_effect=stray_boundary):
+            with self.assertRaisesRegex(
+                dv_core.RenderError,
+                "TTS word boundary '提交' is not present in narration '打开页面点击保存'; "
+                "rewrite the segment without symbols, emoji or mixed scripts",
+            ):
+                self.synth(self.SEGMENT)
+        self.assertEqual(list(self.build.iterdir()), [])
 
 
     def test_a_long_latin_run_is_broken_to_fit_the_line(self):

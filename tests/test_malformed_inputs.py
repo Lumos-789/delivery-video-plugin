@@ -24,6 +24,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fake_tts  # noqa: E402
+import dv_tts  # noqa: E402
 import render  # noqa: E402
 
 
@@ -195,6 +196,53 @@ class MalformedEpisodeTests(unittest.TestCase):
         self.assertEqual(code, 1, output)
         self.assertIn("timeline.json is not valid UTF-8", output)
         self.assertNotIn("Traceback", output)
+
+    def test_a_self_check_that_is_not_an_object_is_a_fail_line_for_every_entry(self):
+        self.write_episode(lambda episode: None)
+        path = self.build / "stage.evidence.json"
+        evidence = json.loads(path.read_text(encoding="utf-8"))
+        evidence["checks"] = ["not-an-object"]
+        path.write_text(json.dumps(evidence), encoding="utf-8")
+        problem = "s1: demo-stage self-checks failed: checks[0] is not an object"
+
+        for command, line in ((["preflight.py", str(self.build)], f"FAIL: {problem}"),
+                              (["render.py", "render", str(self.build)], f"  - {problem}")):
+            with self.subTest(entry=command[0]):
+                code, output = run_entry(*command, env=stub_env(self.root))
+
+                self.assertEqual(code, 1, output)
+                self.assertIn(line, output)
+                self.assertNotIn("Traceback", output)
+        self.assertFalse((self.build / "screen_demo.mp4").exists())
+
+    @unittest.skipUnless(have_dist("edge-tts") and have_dist("Pillow"),
+                         "the clock cache is read only after the dependency checks pass")
+    def test_a_damaged_clock_cache_is_a_fail_line_for_preflight_and_render(self):
+        """The stub behind `stub_env` refuses every synthesis, so a FAIL that is not
+        the cache error would mean the damaged file was not the one being read."""
+        self.write_episode(lambda episode: None)
+        mp3, clock = dv_tts.cache_files(self.build, "s1", "保存成功", "zh-CN-YunxiNeural", "+5%")
+        mp3.parent.mkdir()
+        subprocess.run(
+            [FFMPEG, "-nostdin", "-y", "-v", "error", "-f", "lavfi", "-i",
+             "sine=frequency=440:duration=2", "-c:a", "libmp3lame", "-b:a", "64k", str(mp3)],
+            check=True, stdin=subprocess.DEVNULL,
+        )
+        for words, detail in ((["保存成功"], "words[0] is not an object"),
+                              ([{"char": "保存成功", "start_ms": "abc", "end_ms": 200}],
+                               "words[0] needs start_ms <= end_ms as non-negative milliseconds")):
+            with self.subTest(words=words):
+                clock.write_text(json.dumps({"text": "保存成功", "words": words}), encoding="utf-8")
+                for command in (["preflight.py", str(self.build)],
+                                ["render.py", "render", str(self.build)]):
+                    code, output = run_entry(*command, env=stub_env(self.root))
+
+                    self.assertEqual(code, 1, output)
+                    self.assertIn(f"FAIL: corrupt TTS clock cache {clock.name}: {detail}; "
+                                  "delete it to re-synthesize", output)
+                    self.assertNotIn("Traceback", output)
+                    self.assertNotIn("narration synthesis failed", output)
+        self.assertFalse((self.build / "screen_demo.mp4").exists())
 
 
 @unittest.skipUnless(FFMPEG and FFPROBE and have_dist("edge-tts") and have_dist("Pillow"),

@@ -74,8 +74,9 @@ POLYPHONES = {
 
 INTERNAL_CJK_TERMS = ("工作流", "管线", "接口", "数据库", "后端", "前端", "部署", "构建")
 INTERNAL_ASCII_TERMS = ("pipeline", "docker", "commit", "refactor", "api", "database", "deploy", "build")
+# ASCII boundaries: Python's \b counts Han characters as word characters and would miss 调用api
 INTERNAL_ASCII_PATTERNS = tuple(
-    (term, re.compile(rf"\b{re.escape(term)}\b", re.IGNORECASE))
+    (term, re.compile(rf"(?<![A-Za-z0-9_]){re.escape(term)}(?![A-Za-z0-9_])", re.IGNORECASE))
     for term in INTERNAL_ASCII_TERMS
 )
 INTERNAL_TERMS = INTERNAL_CJK_TERMS + INTERNAL_ASCII_TERMS

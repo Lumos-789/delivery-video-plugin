@@ -1,4 +1,4 @@
-"""Regression tests for 1.6.0 fixes, first-pass gate readiness, and safety guards."""
+"""Regression tests for the 1.6.x fixes, first-pass gate readiness, and safety guards."""
 
 from __future__ import annotations
 
@@ -33,6 +33,41 @@ import render  # noqa: E402
 import verify_delivery as verify  # noqa: E402
 
 FFMPEG, FFPROBE = e2e.FFMPEG, e2e.FFPROBE
+
+
+def passing_verify_build(root: Path, edit_report=None, edit_critic=None) -> Path:
+    """A build `verify_delivery.py` passes once its ffprobe and decode calls are mocked;
+    `edit_report` and `edit_critic` damage one field each."""
+    build = root / "screen_demo-shape"
+    (build / "quality_gate").mkdir(parents=True)
+    (build / "screen_demo.mp4").write_bytes(b"0" * 16)
+    digest = dv_core.sha256(build / "screen_demo.mp4")
+    timeline = [{"id": "c1", "kind": "card", "start": 0.0, "end": 10.0}]
+    episode = {"voice": "v", "segments": [{"id": "c1", "kind": "card", "title": "t", "duration": 10}]}
+    (build / "timeline.json").write_text(json.dumps(timeline), encoding="utf-8")
+    (build / "episode.json").write_text(json.dumps(episode), encoding="utf-8")
+    (build / "delivery.generated.md").write_text("note", encoding="utf-8")
+    report = {
+        "profile": dv_core.PROFILE, "status": "pass", "hard_failures": [], "warnings": [],
+        "notices": [], "score": {"total": 100}, "checks": {"loudness_lufs": -15.0},
+        "video_sha256": digest,
+        "episode": {"file": "episode.json", "sha256": dv_core.content_sha256(episode)},
+        "timeline": {"file": "timeline.json", "sha256": dv_core.sha256(build / "timeline.json")},
+        "delivery": {"file": "delivery.generated.md",
+                     "sha256": dv_core.sha256(build / "delivery.generated.md")},
+    }
+    if edit_report:
+        edit_report(report)
+    (build / "quality_gate" / "report.json").write_text(json.dumps(report), encoding="utf-8")
+    critic = {
+        "status": "pass", "critical": [], "reviewer": "r", "video_sha256": digest,
+        "dimensions": {name: 0.9 for name in dv_core.DIMENSIONS},
+        "reviewed_frames": [{"time_s": 0.5}, {"time_s": 9.5}],
+    }
+    if edit_critic:
+        edit_critic(critic)
+    (build / "visual-critic.json").write_text(json.dumps(critic), encoding="utf-8")
+    return build
 
 
 class CorrectnessTests(unittest.TestCase):
@@ -106,6 +141,18 @@ class CorrectnessTests(unittest.TestCase):
         clean = dv_episode.Validation()
         dv_lint.check_redline(["The rapid capital building handles capabilities cleanly."], clean)
         self.assertEqual(clean.warnings, [])
+
+        # Python's \b treats Han characters as word characters: a term glued to Chinese
+        # text is still the jargon SKILL.md promises to warn about.
+        glued = dv_episode.Validation()
+        dv_lint.check_redline(["点击保存后调用api接口返回结果", "先build再deploy，最后查database。"], glued)
+        warned = "\n".join(glued.warnings)
+        for term in ("api", "build", "deploy", "database"):
+            self.assertIn(f"'{term}'", warned)
+
+        inside_a_word = dv_episode.Validation()
+        dv_lint.check_redline(["apidocs和builder都不是术语"], inside_a_word)
+        self.assertEqual(inside_a_word.warnings, [])
 
     def test_interleaved_black_and_freeze_logs_do_not_interfere(self):
         log = (
@@ -318,6 +365,96 @@ class CorrectnessTests(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn("FAIL: invalid duration: not-a-number", stdout.getvalue())
             self.assertNotIn("Traceback", stdout.getvalue())
+
+    def verify_fixture(self, build: Path) -> tuple[int, str]:
+        probe = {
+            "streams": [
+                {"codec_type": "video", "codec_name": "h264",
+                 "width": 1920, "height": 1080, "avg_frame_rate": "30/1"},
+                {"codec_type": "audio", "codec_name": "aac"},
+            ],
+            "format": {"duration": "10.0", "size": "1500000"},
+        }
+        stdout = io.StringIO()
+        with mock.patch.object(sys, "argv", ["verify_delivery.py", str(build)]), \
+                mock.patch.object(verify.shutil, "which", return_value="/usr/bin/ffmpeg"), \
+                mock.patch.object(verify, "probe", return_value=probe), \
+                mock.patch.object(verify, "decode_failure", return_value=None), \
+                contextlib.redirect_stdout(stdout):
+            code = verify.main()
+        return code, stdout.getvalue()
+
+    def test_verify_passes_a_well_formed_report_and_relays_its_warnings(self):
+        def relay(report: dict) -> None:
+            report["warnings"] = [{"code": "E301", "message": "longest silence span 3.0s"}]
+            report["notices"] = [{"code": "M111", "message": "bitrate density is low"}]
+        with tempfile.TemporaryDirectory(prefix="dv-shape-") as tmp:
+            code, plain = self.verify_fixture(passing_verify_build(Path(tmp)))
+        with tempfile.TemporaryDirectory(prefix="dv-shape-") as tmp:
+            relayed_code, relayed = self.verify_fixture(passing_verify_build(Path(tmp), relay))
+        self.assertEqual(code, 0, plain)
+        self.assertIn("DELIVERY=PASS", plain)
+        self.assertIn("score=100 profile=delivery-v1", plain)
+        self.assertEqual(relayed_code, 0, relayed)
+        self.assertIn("WARN: quality warning E301: longest silence span 3.0s", relayed)
+        self.assertIn("NOTE: M111: bitrate density is low", relayed)
+
+    def test_a_report_or_critic_field_of_the_wrong_shape_is_a_fail_line(self):
+        """Legitimate JSON with a wrong field type used to be a traceback, and a report
+        without any loudness measurement used to pass."""
+        cases = (
+            ("checks is a string", lambda r: r.__setitem__("checks", "bad"), None,
+             "quality report checks must be an object, got a string"),
+            ("no loudness measurement", lambda r: r["checks"].pop("loudness_lufs"), None,
+             "loudness was never measured for this artifact (loudness_lufs is missing)"),
+            ("loudness is text", lambda r: r["checks"].__setitem__("loudness_lufs", "loud"), None,
+             "loudness was never measured for this artifact (loudness_lufs is a string)"),
+            ("loudness is a boolean",
+             lambda r: r["checks"].__setitem__("loudness_lufs", True), None,
+             "loudness was never measured for this artifact (loudness_lufs is a boolean)"),
+            ("loudness is null", lambda r: r["checks"].__setitem__("loudness_lufs", None), None,
+             "loudness was never measured for this artifact (loudness_lufs is null)"),
+            ("warnings is an object", lambda r: r.__setitem__("warnings", {"code": "E301"}), None,
+             "quality report warnings must be an array of objects, got an object"),
+            ("notices is a string", lambda r: r.__setitem__("notices", "x"), None,
+             "quality report notices must be an array of objects, got a string"),
+            ("a notice is not an object",
+             lambda r: r.__setitem__("notices", [{"code": "M111", "message": "m"}, 5]), None,
+             "quality report notices[1] must be an object, got a number"),
+            ("hard failures is a boolean", lambda r: r.__setitem__("hard_failures", True), None,
+             "quality report hard_failures must be an array, got a boolean"),
+            ("score is a string", lambda r: r.__setitem__("score", "x"), None,
+             "quality report score.total must be a number, got a string"),
+            ("score total is text", lambda r: r.__setitem__("score", {"total": "100"}), None,
+             "quality report score.total must be a number, got a string"),
+            ("score is missing", lambda r: r.pop("score"), None,
+             "quality report score.total must be a number, got null"),
+            ("critical is a boolean", None, lambda c: c.__setitem__("critical", True),
+             "visual critic critical must be an array, got a boolean"),
+            ("critical is a number", None, lambda c: c.__setitem__("critical", 3),
+             "visual critic critical must be an array, got a number"),
+            ("critical is missing", None, lambda c: c.pop("critical"),
+             "visual critic critical must be an array, got null"),
+        )
+        for name, edit_report, edit_critic, problem in cases:
+            with self.subTest(field=name):
+                with tempfile.TemporaryDirectory(prefix="dv-shape-") as tmp:
+                    code, output = self.verify_fixture(
+                        passing_verify_build(Path(tmp), edit_report, edit_critic))
+                self.assertEqual(code, 1, output)
+                self.assertIn(f"FAIL: {problem}", output)
+                self.assertIn("DELIVERY=FAIL", output)
+                self.assertNotIn("Traceback", output)
+                self.assertNotIn("DELIVERY=PASS", output)
+
+    def test_a_report_that_is_not_an_object_is_one_fail_line_for_its_shape(self):
+        with tempfile.TemporaryDirectory(prefix="dv-shape-") as tmp:
+            build = passing_verify_build(Path(tmp))
+            (build / "quality_gate" / "report.json").write_text("[]", encoding="utf-8")
+            code, output = self.verify_fixture(build)
+        self.assertEqual(code, 1, output)
+        self.assertIn("FAIL: quality report must be an object:", output)
+        self.assertNotIn("Traceback", output)
 
 
 @unittest.skipUnless(FFMPEG and FFPROBE and e2e.have_dist("edge-tts") and e2e.have_dist("Pillow"),

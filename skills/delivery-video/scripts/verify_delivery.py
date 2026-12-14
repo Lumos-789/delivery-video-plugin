@@ -35,6 +35,13 @@ from dv_core import (
     run_json,
     sha256,
 )
+from dv_evidence import (
+    ProbeCache,
+    check_browser_evidence,
+    check_demo_stage_evidence,
+    check_evidence_size,
+    load_evidence,
+)
 from dv_gate import decode_failure
 
 
@@ -68,29 +75,59 @@ def bound_path(build: Path, name: object, fallback: str, errors: list[str], labe
     return path
 
 
-def check_shot(prefix: str, shot: Path, evidence_path: Path, errors: list[str]) -> None:
+def json_kind(value: object) -> str:
+    """The JSON type of a report field, for the FAIL line that rejects it."""
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "a boolean"
+    if isinstance(value, (int, float)):
+        return "a number"
+    if isinstance(value, str):
+        return "a string"
+    if isinstance(value, list):
+        return "an array"
+    return "an object"
+
+
+def item_list_error(value: object, field: str, path: Path) -> str | None:
+    """Why a report's warnings or notices cannot be listed, else None."""
+    if not isinstance(value, list):
+        return (f"quality report {field} must be an array of objects, "
+                f"got {json_kind(value)}: {path}")
+    for index, item in enumerate(value):
+        if not isinstance(item, dict):
+            return (f"quality report {field}[{index}] must be an object, "
+                    f"got {json_kind(item)}: {path}")
+    return None
+
+
+def check_shot(prefix: str, shot: Path, evidence_path: Path, errors: list[str],
+               cache: ProbeCache) -> None:
     """The same evidence rules preflight and render applied before the take was used."""
     if not shot.is_file():
         errors.append(f"{prefix}: shot file is missing: {shot.name}")
         return
     report = dv_episode.Validation()
-    evidence = dv_episode.load_evidence(prefix, evidence_path, report)
+    evidence = load_evidence(prefix, evidence_path, report)
     if evidence is not None:
         if evidence.get("kind") == DEMO_STAGE_KIND:
-            dv_episode.check_demo_stage_evidence(prefix, shot, report)
+            check_demo_stage_evidence(prefix, shot, report, cache, evidence)
         else:
-            dv_episode.check_browser_evidence(prefix, shot, True, report)
+            check_browser_evidence(prefix, shot, True, report, cache, evidence)
             try:
-                width, height, _ = dv_episode.probe_video(shot)
-                dv_episode.check_evidence_size(prefix, evidence, width, height, report)
+                width, height, _ = cache.probe(shot)
+                check_evidence_size(prefix, evidence, width, height, report)
             except RenderError as exc:
                 report.errors.append(f"{prefix}: shot unreadable: {exc}")
     errors.extend(report.errors)
 
 
 def check_shot_evidence(build: Path, errors: list[str], warnings: list[str],
-                        episode: object = None, episode_loaded: bool = False) -> int:
+                        episode: object = None, episode_loaded: bool = False,
+                        cache: ProbeCache | None = None) -> int:
     """Per-shot evidence check: browser/stage shots need a matching evidence file."""
+    cache = cache or ProbeCache()
     if not episode_loaded:
         episode_path = build / "episode.json"
         if not episode_path.is_file():
@@ -131,7 +168,7 @@ def check_shot_evidence(build: Path, errors: list[str], warnings: list[str],
         evidence_path = shot.with_suffix(".evidence.json")
         if evidence_path.is_file():
             referenced.add(evidence_path.resolve())
-            check_shot(prefix, shot, evidence_path, errors)
+            check_shot(prefix, shot, evidence_path, errors, cache)
             checked += 1
         elif segment.get("source") in ("browser", "demo-stage"):
             errors.append(
@@ -146,8 +183,10 @@ def check_shot_evidence(build: Path, errors: list[str], warnings: list[str],
     return checked
 
 
-def check_bindings(build: Path, episode: object, gate: dict, errors: list[str]):
+def check_bindings(build: Path, episode: object, gate: dict, errors: list[str],
+                   cache: ProbeCache | None = None):
     """The script, timeline, takes and generated note must still be what was rendered."""
+    cache = cache or ProbeCache()
     binding = gate.get("episode")
     if not isinstance(binding, dict) or not binding.get("sha256"):
         errors.append(
@@ -166,7 +205,7 @@ def check_bindings(build: Path, episode: object, gate: dict, errors: list[str]):
         if path is not None:
             if not path.is_file():
                 errors.append(f"{path.name}: timeline is missing")
-            elif sha256(path) != binding["sha256"]:
+            elif cache.digest(path) != binding["sha256"]:
                 errors.append(f"{path.name} was edited after rendering (sha256 mismatch); re-render")
             else:
                 try:
@@ -186,7 +225,7 @@ def check_bindings(build: Path, episode: object, gate: dict, errors: list[str]):
                 continue
             if not path.is_file():
                 errors.append(f"{name}: take is missing")
-            elif sha256(path) != item["source_sha256"]:
+            elif cache.digest(path) != item["source_sha256"]:
                 errors.append(f"{name}: take changed after rendering (sha256 mismatch); "
                               "re-record or re-render")
             evidence_digest = item.get("source_evidence_sha256")
@@ -195,7 +234,7 @@ def check_bindings(build: Path, episode: object, gate: dict, errors: list[str]):
             evidence_path = path.with_suffix(".evidence.json")
             if not evidence_path.is_file():
                 errors.append(f"{evidence_path.name}: take evidence is missing")
-            elif sha256(evidence_path) != evidence_digest:
+            elif cache.digest(evidence_path) != evidence_digest:
                 errors.append(f"{evidence_path.name}: take evidence changed after rendering "
                               "(sha256 mismatch)")
 
@@ -311,8 +350,11 @@ def check_critic(build: Path, digest: str, timeline: object, length: float,
         return
     if critic.get("status") != "pass":
         errors.append(f"visual critic status is {critic.get('status')!r}")
-    if critic.get("critical"):
-        errors.append(f"visual critic has {len(critic['critical'])} critical item(s)")
+    critical = critic.get("critical")
+    if not isinstance(critical, list):
+        errors.append(f"visual critic critical must be an array, got {json_kind(critical)}")
+    elif critical:
+        errors.append(f"visual critic has {len(critical)} critical item(s)")
     if critic.get("video_sha256") != digest:
         errors.append("visual critic video_sha256 does not match the current artifact")
     reviewer = critic.get("reviewer")
@@ -420,6 +462,7 @@ def main() -> int:
     report_path = build / "quality_gate" / "report.json"
     gate: dict = {}
     notices: list[str] = []
+    score: object = None
     if not report_path.is_file():
         errors.append(f"missing quality report: {report_path}")
     else:
@@ -427,32 +470,50 @@ def main() -> int:
             gate = load_json(report_path)
         except RenderError as exc:
             errors.append(str(exc))
-        if not isinstance(gate, dict):
+        malformed = not isinstance(gate, dict)
+        if malformed:
             errors.append(f"quality report must be an object: {report_path}")
             gate = {}
         if gate.get("status") != "pass":
             errors.append(f"quality gate status is {gate.get('status')!r} in {report_path}")
-        hard = gate.get("hard_failures") or []
-        if hard:
-            errors.append(f"quality gate has {len(hard)} hard failure(s) in {report_path}")
+        if not malformed:
+            hard = gate.get("hard_failures")
+            if not isinstance(hard, list):
+                errors.append(f"quality report hard_failures must be an array, "
+                              f"got {json_kind(hard)}: {report_path}")
+            elif hard:
+                errors.append(f"quality gate has {len(hard)} hard failure(s) in {report_path}")
         if gate.get("profile") != PROFILE:
             errors.append(
                 f"quality report profile is {gate.get('profile')!r}; "
                 "re-render with render.py"
             )
-        if (gate.get("checks") or {}).get("loudness_lufs", 0) is None:
-            errors.append(
-                "loudness was never measured for this artifact (loudness_lufs is null); "
-                "re-render: an unmeasurable artifact now fails the gate as L102"
-            )
-        warnings.extend(
-            f"quality warning {item.get('code')}: {item.get('message')}"
-            for item in (gate.get("warnings") or [])
-        )
-        notices.extend(
-            f"{item.get('code')}: {item.get('message')}"
-            for item in (gate.get("notices") or [])
-        )
+        if not malformed:
+            checks = gate.get("checks")
+            if not isinstance(checks, dict):
+                errors.append(f"quality report checks must be an object, "
+                              f"got {json_kind(checks)}: {report_path}")
+            elif not is_finite_number(checks.get("loudness_lufs")):
+                loudness = checks.get("loudness_lufs")
+                state = ("missing" if "loudness_lufs" not in checks else json_kind(loudness))
+                errors.append(
+                    f"loudness was never measured for this artifact (loudness_lufs is {state}); "
+                    "re-render: an unmeasurable artifact now fails the gate as L102"
+                )
+            for field, label, target in (("warnings", "quality warning ", warnings),
+                                         ("notices", "", notices)):
+                problem = item_list_error(gate.get(field), field, report_path)
+                if problem:
+                    errors.append(problem)
+                else:
+                    target.extend(f"{label}{item.get('code')}: {item.get('message')}"
+                                  for item in gate[field])
+            score_block = gate.get("score")
+            score = score_block.get("total") if isinstance(score_block, dict) else score_block
+            if not is_finite_number(score):
+                errors.append(f"quality report score.total must be a number, "
+                              f"got {json_kind(score)}: {report_path}")
+                score = None
     digest = sha256(video)
     if gate and gate.get("video_sha256") != digest:
         errors.append(
@@ -471,7 +532,8 @@ def main() -> int:
         except RenderError as exc:
             errors.append(str(exc))
         episode_loaded = True
-    timeline = check_bindings(build, episode, gate, errors) if gate else None
+    cache = ProbeCache()
+    timeline = check_bindings(build, episode, gate, errors, cache) if gate else None
     binding = gate.get("feedback") if isinstance(gate, dict) else None
     feedback_episode = isinstance(episode, dict) and episode.get("intent") == "feedback"
     if feedback_episode or (isinstance(binding, dict) and binding):
@@ -479,7 +541,7 @@ def main() -> int:
     check_critic(build, digest, timeline, length, errors)
 
     evidence_checked = check_shot_evidence(
-        build, errors, warnings, episode=episode, episode_loaded=episode_loaded
+        build, errors, warnings, episode=episode, episode_loaded=episode_loaded, cache=cache
     )
     segment_count = len(timeline) if isinstance(timeline, list) else 0
     for notice in notices:
@@ -488,7 +550,6 @@ def main() -> int:
         print(f"WARN: {printable(warning)}")
     if errors:
         return fail(errors, [])
-    score = (gate.get("score") or {}).get("total")
     print(
         f"DELIVERY=PASS video={video} duration={length:.3f}s "
         f"sha256={digest} score={score} profile={gate.get('profile')} "
